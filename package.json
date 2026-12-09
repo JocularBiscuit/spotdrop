@@ -13,6 +13,7 @@
     "start": "node server/index.ts",
     "app": "npm run build && npm start",
     "typecheck": "tsc --noEmit -p .",
+    "test": "node --test test/*.test.ts",
     "service:install": "zsh scripts/install-mac-service.sh",
     "service:restart": "npm run build && launchctl kickstart -k gui/$(id -u)/com.spotdrop.app",
     "service:uninstall": "zsh scripts/uninstall-mac-service.sh",

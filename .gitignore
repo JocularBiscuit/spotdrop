@@ -4,3 +4,4 @@ data-docker
 web/dist
 .DS_Store
 *.log
+.claude/

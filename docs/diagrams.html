@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Spotdrop Diagrams</title>
+<style>
+  :root { --bg:#faf6f0; --fg:#1d1a17; --muted:#7a7068; --card:#ffffff; --line:#e4dccf; --accent:#e5482a; --cool:#0e7490; }
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg:#14110f; --fg:#f4eee7; --muted:#a39a91; --card:#1f1b18; --line:#3a332d; --accent:#ff6d4d; --cool:#22b8cf; } }
+  :root[data-theme="dark"] { --bg:#14110f; --fg:#f4eee7; --muted:#a39a91; --card:#1f1b18; --line:#3a332d; --accent:#ff6d4d; --cool:#22b8cf; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.55 -apple-system, BlinkMacSystemFont, "Inter", system-ui, sans-serif; }
+  main { max-width: 980px; margin: 0 auto; padding: 40px 16px 80px; }
+  h1 { font: 700 34px/1.1 Georgia, serif; margin: 0 0 6px; }
+  h2 { font: 700 22px/1.2 Georgia, serif; margin: 56px 0 6px; }
+  p.lead { color: var(--muted); margin: 0 0 8px; max-width: 70ch; }
+  figure { margin: 18px 0 0; background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 18px; }
+  figure svg { display:block; width:100%; height:auto; color: var(--fg); }
+  figcaption { color: var(--muted); font-size: 14px; margin-top: 10px; max-width: 75ch; }
+  nav a { color: var(--accent); margin-right: 14px; font-size: 14px; text-decoration: none; }
+  svg text { font-family: -apple-system, BlinkMacSystemFont, "Inter", system-ui, sans-serif; }
+</style>
+</head>
+<body>
+<main>
+  <h1>How Spotdrop works</h1>
+  <p class="lead">Five views of the same app: what happens to one screenshot, where the trust boundaries are, how the phone gets data without a server, how Discover finds things, and how a plan gets refined.</p>
+  <nav><a href="#pipeline">Screenshot pipeline</a><a href="#boundaries">What leaves the Mac</a><a href="#phone">Phone sync</a><a href="#discover">Discover</a><a href="#plan">Plan loop</a></nav>
+
+  <!-- 1. Pipeline -->
+  <h2 id="pipeline">1 · One screenshot, start to library</h2>
+  <p class="lead">Everything up to the AI step runs on the Mac. Claude is optional: without a key, the local guess is the result.</p>
+  <figure>
+    <svg viewBox="0 0 940 300" role="img" aria-label="A screenshot enters by drag, paste or the iCloud inbox, is stored and OCR'd locally, gets a local category guess, is sorted by Claude if a key is set, then deduplicated, geocoded and enriched with opening hours before landing in the library.">
+      <defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+      <marker id="a1c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--accent)"/></marker></defs>
+      <g fill="none" stroke="currentColor" stroke-width="1.4">
+        <!-- inputs -->
+        <rect x="10" y="40" width="120" height="40" rx="8"/><rect x="10" y="100" width="120" height="40" rx="8"/><rect x="10" y="160" width="120" height="40" rx="8"/>
+        <!-- steps -->
+        <rect x="180" y="100" width="120" height="40" rx="8"/>
+        <rect x="340" y="100" width="120" height="40" rx="8"/>
+        <rect x="500" y="100" width="120" height="40" rx="8"/>
+        <rect x="660" y="100" width="120" height="40" rx="8" stroke="var(--accent)" stroke-width="2"/>
+        <rect x="660" y="190" width="120" height="40" rx="8"/>
+        <rect x="820" y="100" width="110" height="40" rx="8"/>
+        <path d="M130 60H155V120H178M130 120H178M130 180H155V120" marker-end="url(#a1)"/>
+        <line x1="300" y1="120" x2="338" y2="120" marker-end="url(#a1)"/>
+        <line x1="460" y1="120" x2="498" y2="120" marker-end="url(#a1)"/>
+        <line x1="620" y1="120" x2="658" y2="120" marker-end="url(#a1c)" stroke="var(--accent)"/>
+        <path d="M560 140V210H658" stroke-dasharray="5 4" marker-end="url(#a1)"/>
+        <line x1="780" y1="120" x2="818" y2="120" marker-end="url(#a1)"/>
+        <path d="M780 210H875V142" marker-end="url(#a1)"/>
+        <!-- local / cloud band -->
+        <line x1="640" y1="20" x2="640" y2="280" stroke-dasharray="2 5" stroke="var(--muted)"/>
+      </g>
+      <g font-size="12.5" fill="currentColor" text-anchor="middle">
+        <text x="70" y="64">Drag &amp; drop</text><text x="70" y="124">⌘V paste</text><text x="70" y="184">iCloud inbox</text>
+        <text x="240" y="118">store as WebP</text><text x="240" y="133" fill="var(--muted)">thumb + focus</text>
+        <text x="400" y="118">OCR</text><text x="400" y="133" fill="var(--muted)">Apple Vision</text>
+        <text x="560" y="118">local guess</text><text x="560" y="133" fill="var(--muted)">keywords, rules</text>
+        <text x="720" y="118" fill="var(--accent)" font-weight="600">Claude sorts</text><text x="720" y="133" fill="var(--muted)">image + OCR text</text>
+        <text x="720" y="208">dedupe, geocode</text><text x="720" y="223" fill="var(--muted)">hours lookup</text>
+        <text x="875" y="124" font-weight="600">Library</text>
+        <text x="600" y="232" fill="var(--muted)" font-size="11.5">no API key</text>
+        <text x="320" y="270" fill="var(--muted)" font-size="11.5">on the Mac</text>
+        <text x="790" y="270" fill="var(--muted)" font-size="11.5">Anthropic API (optional)</text>
+      </g>
+    </svg>
+    <figcaption>The dotted line is the only network hop in sorting. The dashed path shows the no-key fallback: the local guess goes straight on to dedupe and geocoding.</figcaption>
+  </figure>
+
+  <!-- 2. Boundaries -->
+  <h2 id="boundaries">2 · What leaves the Mac, and in what form</h2>
+  <p class="lead">One process on the Mac owns all data. Each outside service gets only the narrow thing it needs.</p>
+  <figure>
+    <svg viewBox="0 0 940 340" role="img" aria-label="The Mac holds SQLite, images and settings. Outbound: screenshot and text to Anthropic for sorting and search, addresses to OpenStreetMap for geocoding and routes, and only ciphertext to Cloudflare Pages. The iPhone sends screenshots in through iCloud Drive and reads ciphertext from Cloudflare.">
+      <defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+      <g fill="none" stroke="currentColor" stroke-width="1.4">
+        <rect x="300" y="70" width="300" height="200" rx="14" stroke-width="2"/>
+        <rect x="325" y="120" width="120" height="40" rx="8"/><rect x="455" y="120" width="120" height="40" rx="8"/>
+        <rect x="325" y="190" width="250" height="50" rx="8"/>
+        <rect x="700" y="40" width="210" height="44" rx="8"/><rect x="700" y="150" width="210" height="44" rx="8"/><rect x="700" y="260" width="210" height="44" rx="8" stroke="var(--cool)" stroke-width="2"/>
+        <rect x="20" y="150" width="190" height="60" rx="10"/>
+        <path d="M600 110C650 110 650 62 698 62" marker-end="url(#a2)"/>
+        <line x1="600" y1="172" x2="698" y2="172" marker-end="url(#a2)"/>
+        <path d="M600 240C650 240 650 282 698 282" marker-end="url(#a2)" stroke="var(--cool)"/>
+        <path d="M210 168H298" marker-end="url(#a2)"/>
+        <path d="M805 306V325H115V212" marker-end="url(#a2)" stroke="var(--cool)" stroke-dasharray="5 4"/>
+      </g>
+      <g font-size="12.5" fill="currentColor" text-anchor="middle">
+        <text x="450" y="95" font-weight="600">Mac · server/ (Node)</text>
+        <text x="385" y="144">SQLite</text><text x="515" y="144">images</text>
+        <text x="450" y="211">settings.json</text><text x="450" y="227" fill="var(--muted)" font-size="11.5">API key · CF token · passphrase</text>
+        <text x="805" y="67">Anthropic API</text>
+        <text x="805" y="177">OpenStreetMap</text>
+        <text x="805" y="287" fill="var(--cool)" font-weight="600">Cloudflare Pages</text>
+        <text x="115" y="176">iPhone</text><text x="115" y="193" fill="var(--muted)" font-size="11.5">screenshots · viewer</text>
+        <text x="618" y="84" font-size="11.5">image + text</text>
+        <text x="650" y="164" font-size="11.5">addresses</text>
+        <text x="612" y="290" font-size="11.5" fill="var(--cool)">ciphertext only</text>
+        <text x="254" y="160" font-size="11.5">iCloud Drive</text>
+        <text x="460" y="319" font-size="11.5" fill="var(--cool)">phone downloads ciphertext, decrypts locally</text>
+      </g>
+    </svg>
+    <figcaption>settings.json, the database and the images never leave the Mac and are gitignored. The blue path is the only one that reaches the phone, and it only ever carries encrypted bytes.</figcaption>
+  </figure>
+
+  <!-- 3. Phone sync sequence -->
+  <h2 id="phone">3 · Phone sync: a static site that can't read its own data</h2>
+  <p class="lead">Cloudflare hosts files. The key exists only on the Mac (from the passphrase) and in the phone's browser.</p>
+  <figure>
+    <svg viewBox="0 0 940 330" role="img" aria-label="Sequence: the user presses the sync button; the Mac builds the payload, derives a key from the passphrase with PBKDF2 and encrypts with AES-256-GCM, then wrangler uploads index.html and snapshot.json. Later the phone fetches both, the user enters the passphrase, and the browser derives the same key and decrypts.">
+      <defs><marker id="a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+      <g fill="none" stroke="currentColor" stroke-width="1.4">
+        <rect x="80" y="14" width="140" height="34" rx="8"/><rect x="400" y="14" width="140" height="34" rx="8" stroke="var(--cool)"/><rect x="720" y="14" width="140" height="34" rx="8"/>
+        <line x1="150" y1="48" x2="150" y2="320" stroke-dasharray="3 4" stroke="var(--muted)"/>
+        <line x1="470" y1="48" x2="470" y2="320" stroke-dasharray="3 4" stroke="var(--muted)"/>
+        <line x1="790" y1="48" x2="790" y2="320" stroke-dasharray="3 4" stroke="var(--muted)"/>
+        <rect x="140" y="70" width="20" height="90" fill="var(--card)"/>
+        <line x1="160" y1="192" x2="465" y2="192" marker-end="url(#a3)" stroke="var(--cool)"/>
+        <line x1="785" y1="230" x2="475" y2="230" marker-end="url(#a3)"/>
+        <line x1="475" y1="255" x2="785" y2="255" marker-end="url(#a3)" stroke="var(--cool)"/>
+        <rect x="780" y="270" width="20" height="40" fill="var(--card)"/>
+      </g>
+      <g font-size="12.5" fill="currentColor">
+        <text x="150" y="36" text-anchor="middle" font-weight="600">Mac</text>
+        <text x="470" y="36" text-anchor="middle" fill="var(--cool)" font-weight="600">Cloudflare Pages</text>
+        <text x="790" y="36" text-anchor="middle" font-weight="600">iPhone browser</text>
+        <text x="172" y="86">📱 pressed → build payload</text>
+        <text x="172" y="108">key = PBKDF2(passphrase, salt, 600k)</text>
+        <text x="172" y="130">AES-256-GCM encrypt</text>
+        <text x="172" y="152" fill="var(--muted)">places · Discover · plans · thumbs</text>
+        <text x="312" y="184" text-anchor="middle" fill="var(--cool)">wrangler upload: index.html + snapshot.json</text>
+        <text x="630" y="223" text-anchor="middle">GET page + snapshot.json</text>
+        <text x="630" y="248" text-anchor="middle" fill="var(--cool)">ciphertext</text>
+        <text x="776" y="287" text-anchor="end">passphrase → same key</text>
+        <text x="776" y="305" text-anchor="end">decrypt in WebCrypto</text>
+      </g>
+    </svg>
+    <figcaption>Nothing runs server-side at Cloudflare, so it costs nothing and can't leak plaintext. The phone remembers the derived key, not the passphrase. Updates only happen when you press 📱.</figcaption>
+  </figure>
+
+  <!-- 4. Discover -->
+  <h2 id="discover">4 · Discover: parallel scouts, one inbox, opt-in to the library</h2>
+  <p class="lead">Each scout is a separate Claude call with web search. Finds stay out of the library until you save one.</p>
+  <figure>
+    <svg viewBox="0 0 940 380" role="img" aria-label="Your taste (library, prefs, likes) goes into ten parallel scouts. Their finds are deduplicated, dated ones in the past dropped, and stored in the discover table, which feeds the Feed and Techno tabs. Find places runs one extra scout with your filters. Saving a find copies it into the library as a bookmarked place; likes and dislikes feed back into taste.">
+      <defs><marker id="a4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+      <g fill="none" stroke="currentColor" stroke-width="1.4">
+        <rect x="10" y="150" width="130" height="56" rx="8"/>
+        <rect x="200" y="20" width="180" height="250" rx="10"/>
+        <rect x="200" y="300" width="180" height="40" rx="8"/>
+        <rect x="440" y="150" width="140" height="56" rx="8"/>
+        <rect x="640" y="90" width="120" height="40" rx="8"/><rect x="640" y="150" width="120" height="40" rx="8"/><rect x="640" y="210" width="120" height="40" rx="8"/>
+        <rect x="810" y="150" width="120" height="56" rx="8" stroke="var(--accent)" stroke-width="2"/>
+        <line x1="140" y1="178" x2="198" y2="178" marker-end="url(#a4)"/>
+        <line x1="380" y1="178" x2="438" y2="178" marker-end="url(#a4)"/>
+        <path d="M380 320H510V208" marker-end="url(#a4)"/>
+        <path d="M580 170H610V110H638M580 178H638M580 186H610V230H638" marker-end="url(#a4)"/>
+        <line x1="760" y1="170" x2="808" y2="170" marker-end="url(#a4)" stroke="var(--accent)"/>
+        <path d="M700 252V350H75V208" stroke-dasharray="5 4" marker-end="url(#a4)"/>
+      </g>
+      <g font-size="12.5" fill="currentColor" text-anchor="middle">
+        <text x="75" y="174">your taste</text><text x="75" y="190" fill="var(--muted)" font-size="11.5">library · words · 👍👎</text>
+        <text x="290" y="42" font-weight="600">10 scouts, in parallel</text>
+        <g fill="var(--muted)" font-size="12"><text x="290" y="70">techno · club nights</text><text x="290" y="92">trance · bounce · schranz</text><text x="290" y="114">collectives · raves</text><text x="290" y="136">festivals · events</text><text x="290" y="158">flea markets · car meets</text><text x="290" y="180">food pop-ups</text><text x="290" y="202">thrift · jewellery</text><text x="290" y="224">Instagram · unique</text><text x="290" y="244">parks · walks</text><text x="290" y="262">activities</text></g>
+        <text x="290" y="324">Find places (your filters)</text>
+        <text x="510" y="174">discover table</text><text x="510" y="190" fill="var(--muted)" font-size="11.5">dedupe · drop past</text>
+        <text x="700" y="114">✨ Feed</text><text x="700" y="174">🎧 Techno</text><text x="700" y="234">🔎 Found</text>
+        <text x="870" y="174" fill="var(--accent)" font-weight="600">Library</text><text x="870" y="190" fill="var(--muted)" font-size="11.5">bookmarked</text>
+        <text x="784" y="162" font-size="11.5" fill="var(--accent)">Save</text>
+        <text x="400" y="370" font-size="11.5" fill="var(--muted)">likes / dislikes refine the next run</text>
+        <text x="410" y="170" font-size="11.5">finds</text>
+      </g>
+    </svg>
+    <figcaption>Nothing here runs on a timer: each scout costs one run of web searches (about $0.08 on Haiku, measured), so every arrow out of "10 scouts" starts with a button press.</figcaption>
+  </figure>
+
+  <!-- 5. Plan loop -->
+  <h2 id="plan">5 · Plan: one request, then refinements on the same plan</h2>
+  <p class="lead">A refinement sends the current plan back with the change, so Claude edits instead of starting over.</p>
+  <figure>
+    <svg viewBox="0 0 940 280" role="img" aria-label="A request plus the candidate list of mapped library places and Discover finds goes to Claude, which returns numbered stops. The app resolves them, routes them with OpenStreetMap and shows the plan. A follow-up sends the current stops, the earlier requests and the change back to Claude. Save stores the plan, which syncs to the phone.">
+      <defs><marker id="a5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+      <marker id="a5c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--accent)"/></marker></defs>
+      <g fill="none" stroke="currentColor" stroke-width="1.4">
+        <rect x="10" y="60" width="150" height="46" rx="8"/>
+        <rect x="10" y="150" width="150" height="56" rx="8"/>
+        <rect x="230" y="90" width="140" height="56" rx="8"/>
+        <rect x="440" y="90" width="150" height="56" rx="8"/>
+        <rect x="660" y="90" width="120" height="56" rx="8" stroke-width="2"/>
+        <rect x="830" y="90" width="100" height="56" rx="8"/>
+        <path d="M160 83H195V110H228M160 178H195V126H228" marker-end="url(#a5)"/>
+        <line x1="370" y1="118" x2="438" y2="118" marker-end="url(#a5)"/>
+        <line x1="590" y1="118" x2="658" y2="118" marker-end="url(#a5)"/>
+        <line x1="780" y1="118" x2="828" y2="118" marker-end="url(#a5)"/>
+        <path d="M720 146V240H300V148" stroke="var(--accent)" marker-end="url(#a5c)"/>
+      </g>
+      <g font-size="12.5" fill="currentColor" text-anchor="middle">
+        <text x="85" y="88">your request</text>
+        <text x="85" y="174">candidates</text><text x="85" y="190" fill="var(--muted)" font-size="11.5">mapped saves + finds</text>
+        <text x="300" y="114" font-weight="600">Claude</text><text x="300" y="130" fill="var(--muted)" font-size="11.5">picks numbered stops</text>
+        <text x="515" y="114">route</text><text x="515" y="130" fill="var(--muted)" font-size="11.5">OSM walk / bike</text>
+        <text x="720" y="114" font-weight="600">plan on screen</text><text x="720" y="130" fill="var(--muted)" font-size="11.5">reorder · add</text>
+        <text x="880" y="114">Save</text><text x="880" y="130" fill="var(--muted)" font-size="11.5">→ phone</text>
+        <text x="510" y="232" fill="var(--accent)">"vegan instead" + current stops + earlier requests</text>
+      </g>
+    </svg>
+    <figcaption>The red loop is what makes refining cheap and stable: unchanged stops come back by number, so only the asked-for part moves. One call costs about $0.002 on Haiku.</figcaption>
+  </figure>
+</main>
+</body>
+</html>

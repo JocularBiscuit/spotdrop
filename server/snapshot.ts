@@ -9,6 +9,7 @@ import sharp from "sharp";
 import { DATA_DIR, ROOT, THUMBS_DIR, getSettings, saveSettings } from "./config.ts";
 import { db, getMeta, listCategories, listCollections, listSpots, setMeta } from "./db.ts";
 import { DISCOVER_IMAGES, GENRES, listDiscover, listFound } from "./discover.ts";
+import { listPlans } from "./plans.ts";
 
 const OUT = path.join(DATA_DIR, "mobile-dist");
 const VIEWER = path.join(ROOT, "mobile", "index.html");
@@ -43,9 +44,10 @@ function fingerprint(): string {
   const b = db.prepare("SELECT COUNT(*) n, MAX(updated_at) m FROM discover").get() as { n: number; m: string };
   const c = db.prepare("SELECT COUNT(*) n FROM categories").get() as { n: number };
   const imgs = db.prepare("SELECT COUNT(*) n FROM discover WHERE image IS NOT NULL AND image != 'none'").get() as { n: number };
+  const plans = db.prepare("SELECT COUNT(*) n, MAX(updated_at) m FROM plans").get() as { n: number; m: string };
   // A new version of the phone page also counts as a change.
   const viewer = crypto.createHash("sha1").update(fs.readFileSync(VIEWER)).digest("hex").slice(0, 10);
-  return `${a.n}|${a.m}|${b.n}|${b.m}|${c.n}|${imgs.n}|${viewer}|${getSettings().homeCity}`;
+  return `${a.n}|${a.m}|${b.n}|${b.m}|${c.n}|${imgs.n}|${plans.n}|${plans.m}|${viewer}|${getSettings().homeCity}`;
 }
 
 async function smallImage(file: string): Promise<string | null> {
@@ -96,7 +98,7 @@ async function buildPayload() {
     .filter((d) => d.status !== "disliked")
     .map((d) => ({ image: d.image && d.image !== "none" ? path.join(DISCOVER_IMAGES, String(d.image)) : null, id: d.id, title: d.title, topic: d.topic, kind: d.kind, description: d.description, why: d.why, date_start: d.date_start, date_end: d.date_end, time: d.event_time, venue: d.venue, address: d.address, neighborhood: d.neighborhood, lat: d.lat, lng: d.lng, url: d.url, source: d.source, price: d.price, status: d.status, genres: d.genres, collective: d.collective, found: Boolean(d.search_id) }));
   for (const d of discover) (d as Record<string, unknown>).image = d.image ? await smallImage(d.image) : null;
-  return { v: 1, generated_at: new Date().toISOString(), home_city: getSettings().homeCity, categories: cats, collections: listCollections(), items, discover, genres: GENRES };
+  return { v: 1, generated_at: new Date().toISOString(), home_city: getSettings().homeCity, categories: cats, collections: listCollections(), items, discover, genres: GENRES, plans: listPlans() };
 }
 
 /** AES-256-GCM with a PBKDF2 key. The salt is kept stable so the phone's remembered key keeps working. */

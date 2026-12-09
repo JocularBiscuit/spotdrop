@@ -2,7 +2,7 @@ import { useMemo, useState, type ReactNode } from "react";
 import { ArrowRight, Check, Loader2, RefreshCw, Send, Sparkles } from "lucide-react";
 import { api, type Category, type Collection, type Spot } from "../api.ts";
 import { countBy, needsLook } from "../filters.ts";
-import { recommendations } from "../recommend.ts";
+import { isOver, recommendations } from "../recommend.ts";
 import { formatDateRange } from "./CalendarView.tsx";
 import { cx, Flames } from "./ui.tsx";
 
@@ -171,10 +171,10 @@ export function Dashboard(p: Props) {
         </div>
       )}
 
-      {p.spots.some((s) => s.favorite) && (
+      {p.spots.some((s) => s.favorite && !isOver(s)) && (
         <Shelf title="Saved" emoji="🔖" action={<SeeAll onClick={() => p.onShowSaved()} label="All saved" />}>
           <div className={grid}>
-            {p.spots.filter((s) => s.favorite).sort((a, b) => b.updated_at.localeCompare(a.updated_at)).slice(0, 8).map((s) => (
+            {p.spots.filter((s) => s.favorite && !isOver(s)).sort((a, b) => b.updated_at.localeCompare(a.updated_at)).slice(0, 8).map((s) => (
               <Pick key={s.id} s={s} category={catById.get(s.category)} onOpen={() => p.onOpen(s.id)} />
             ))}
           </div>

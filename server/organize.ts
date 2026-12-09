@@ -5,6 +5,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { recordUsage } from "./usage.ts";
 import { apiKey, getSettings } from "./config.ts";
+import { backupDb } from "./backup.ts";
 import { createCategory, db, getMeta, setMeta, getCategory, listCategories, listSpots, now, newId, updateCategory, updateSpot } from "./db.ts";
 import { TEMPLATES, type Template } from "../shared/vocab.ts";
 import { correctionDigest, getRules, setRules } from "./learn.ts";
@@ -230,6 +231,7 @@ function apply(input: Record<string, unknown>, spots: Item[], trigger: string): 
 
   let moved = 0;
   const moveLog: string[] = [];
+  if (moves.length) backupDb(); // bulk moves are easy to regret: keep a copy first
   for (const m of moves) {
     const s = spots[m.item];
     if (!s) continue;

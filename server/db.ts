@@ -2,6 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import path from "node:path";
 import crypto from "node:crypto";
 import { DATA_DIR } from "./config.ts";
+import { cleanCoord, cleanDate, cleanHttpUrl, cleanPrice, cleanSpecialness, cleanTime, cleanWebsite } from "./validate.ts";
 import { BUILTIN_CATEGORIES, TEMPLATES, type CategoryDef } from "../shared/vocab.ts";
 
 export const db = new DatabaseSync(path.join(DATA_DIR, "spotdrop.db"));
@@ -234,15 +235,21 @@ export function createSpot(fields: Record<string, unknown> = {}): string {
 
 const ALL_COLUMNS = new Set<string>([...EDITABLE_FIELDS, "status", "status_detail", "confidence", "researched", "not_duplicates", "user_fields", "ai_pending", "last_viewed_at", "review_reason"]);
 
+/** Last line of defence for scalar fields, whoever writes them (routes already validate; this also covers AI and merge paths). */
+const SCALAR_CLEAN: Record<string, (v: unknown) => unknown> = {
+  price: cleanPrice, specialness: cleanSpecialness, lat: (v) => cleanCoord(v, 90), lng: (v) => cleanCoord(v, 180),
+  date_start: cleanDate, date_end: cleanDate, event_time: cleanTime, website: cleanWebsite, maps_url: cleanHttpUrl,
+};
+
 export function updateSpot(id: string, fields: Record<string, unknown>) {
   const sets: string[] = [];
   const values: (string | number | null)[] = [];
   for (const [key, raw] of Object.entries(fields)) {
     if (!ALL_COLUMNS.has(key) || raw === undefined) continue;
-    let value: unknown = raw;
+    let value: unknown = key in SCALAR_CLEAN ? SCALAR_CLEAN[key](raw) : raw;
     if ((JSON_FIELDS as readonly string[]).includes(key)) value = JSON.stringify(Array.isArray(raw) ? raw : []);
-    else if (typeof raw === "boolean") value = raw ? 1 : 0;
-    else if (raw !== null && typeof raw === "object") value = JSON.stringify(raw);
+    else if (typeof value === "boolean") value = value ? 1 : 0;
+    else if (value !== null && typeof value === "object") value = JSON.stringify(value);
     sets.push(`${key} = ?`);
     values.push(value as string | number | null);
   }

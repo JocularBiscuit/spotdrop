@@ -102,17 +102,23 @@ export function refreshDuplicateFlag(id: string) {
 
 /** Merge `sourceId` into `targetId`: images move over, empty fields are filled, lists are unioned. */
 export function mergeSpots(sourceId: string, targetId: string) {
+  if (sourceId === targetId) throw new Error("can't merge an item into itself");
   const src = getSpot(sourceId);
   const dst = getSpot(targetId);
   if (!src || !dst) throw new Error("spot not found");
 
   const patch: Record<string, unknown> = {};
-  const scalar = ["city", "country", "address", "lat", "lng", "activity_type", "price", "specialness_reason", "description", "website", "maps_url", "instagram", "source_platform", "source_handle", "content", "handle", "platform"];
+  const scalar = ["city", "country", "address", "lat", "lng", "activity_type", "price", "specialness_reason", "description", "website", "maps_url", "instagram", "source_platform", "source_handle", "content", "handle", "platform", "neighborhood", "date_start", "date_end", "event_time", "official_description"];
   for (const f of scalar) if ((dst[f] === null || dst[f] === "") && src[f] !== null && src[f] !== "") patch[f] = src[f];
   for (const f of JSON_FIELDS) {
     if (f === "not_duplicates") continue;
     patch[f] = [...new Set([...((dst[f] as string[]) ?? []), ...((src[f] as string[]) ?? [])])];
   }
+  if (patch.official_description) patch.official_source = src.official_source ?? null;
+  if (dst.opening_hours == null && src.opening_hours != null) patch.opening_hours = src.opening_hours;
+  // Bookmark and "been there" survive the merge (true wins).
+  if (src.favorite && !dst.favorite) patch.favorite = true;
+  if (src.visited && !dst.visited) patch.visited = true;
   patch.specialness = Math.max(Number(dst.specialness ?? 0), Number(src.specialness ?? 0)) || null;
   if (src.notes) patch.notes = [dst.notes, src.notes].filter(Boolean).join("\n\n");
   patch.duplicate_of = null;
@@ -162,7 +168,7 @@ export function splitImage(spotId: string, file: string): string {
 
 /**
  * One-time repair: an item that holds a screenshot which doesn't mention the item's name but does name
- * another saved item got that screenshot by mistake (carousel slides of different places). Detach it.
+ * another saved item got that screenshot by mistake (carousel slides of different places). Re-point it to that item.
  */
 export function detachMisattachedImages(): number {
   const all = listSpots();
@@ -178,7 +184,10 @@ export function detachMisattachedImages(): number {
       if (text.includes(mine)) continue;
       const other = names.find((x) => x.id !== spot.id && text.includes(x.n));
       if (!other) continue;
-      db.prepare("DELETE FROM images WHERE spot_id = ? AND file = ?").run(spot.id, file);
+      // Move the screenshot to the place it names (nothing is deleted); if that place already has the file, the extra row is redundant.
+      const there = db.prepare("SELECT 1 FROM images WHERE spot_id = ? AND file = ? LIMIT 1").get(other.id, file);
+      if (there) db.prepare("DELETE FROM images WHERE spot_id = ? AND file = ?").run(spot.id, file);
+      else db.prepare("UPDATE images SET spot_id = ? WHERE spot_id = ? AND file = ?").run(other.id, spot.id, file);
       detached++;
     }
   }

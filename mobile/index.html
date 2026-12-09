@@ -132,7 +132,7 @@
   <main id="list"></main>
   <div id="mapWrap" class="hidden">
     <div class="mapbar">
-      <span id="mapCount" class="chip small"></span>
+      <span id="mapCount" class="chip small" style="min-width:0;max-width:60%;overflow:hidden;text-overflow:ellipsis;display:inline-flex;align-items:center"></span>
       <div class="styles"><button data-style="detailed">Detailed</button><button data-style="night">Night</button></div>
     </div>
     <div id="map"></div>
@@ -142,6 +142,7 @@
     <button data-tab="home"><b>📍</b><span id="homeLabel">Munich</span></button>
     <button data-tab="upcoming"><b>📅</b>Upcoming</button>
     <button data-tab="discover"><b>🔭</b>Discover</button>
+    <button data-tab="plans"><b>🗺️</b>Plans</button>
     <button data-tab="saved"><b>🔖</b>Saved</button>
   </nav>
 </div>
@@ -196,9 +197,25 @@ async function decrypt(key, env) {
   return JSON.parse(new TextDecoder().decode(plain));
 }
 async function fetchEnvelope() {
-  const r = await fetch("snapshot.json?t=" + Date.now(), { cache: "no-store" });
+  let r;
+  try { r = await fetch("snapshot.json?t=" + Date.now(), { cache: "no-store" }); } catch { throw new Error("Couldn't reach the snapshot. Check your connection."); }
   if (!r.ok) throw new Error("Couldn't load the snapshot (" + r.status + ")");
-  return r.json();
+  let env;
+  try { env = await r.json(); } catch { throw new Error("The snapshot file is damaged or incomplete."); }
+  if (!env || !env.salt || !env.iv || !env.data || !env.iterations) throw new Error("The snapshot file has an unexpected format.");
+  return env;
+}
+// Older snapshots lack some lists: make every list access safe once, right after decrypting.
+function prep(d) {
+  if (!d || typeof d !== "object") throw new Error("The decrypted data is unreadable.");
+  for (const k of ["items", "discover", "categories", "plans"]) if (!Array.isArray(d[k])) d[k] = [];
+  if (!d.genres || typeof d.genres !== "object" || Array.isArray(d.genres)) d.genres = {};
+  return d;
+}
+function errText(e) {
+  if (e && e.name === "OperationError") return "Wrong passphrase";
+  if (e && (e.name === "SyntaxError" || e.name === "InvalidCharacterError")) return "The snapshot couldn't be read (damaged file or wrong format).";
+  return (e && e.message) || "Something went wrong.";
 }
 async function rememberKey(key, salt) {
   const raw = new Uint8Array(await crypto.subtle.exportKey("raw", key));
@@ -215,19 +232,19 @@ async function start() {
   try {
     const env = await fetchEnvelope();
     const key = await savedKey(env.salt);
-    if (key) { DATA = await decrypt(key, env); return show(); }
-  } catch (e) { $("#err").textContent = e.message; }
+    if (key) { DATA = prep(await decrypt(key, env)); return show(); }
+  } catch (e) { $("#err").textContent = e && e.name === "OperationError" ? "Saved key doesn't match this snapshot. Enter your passphrase." : errText(e); }
 }
 $("#unlock").addEventListener("click", async () => {
   $("#err").textContent = "Unlocking…";
   try {
     const env = await fetchEnvelope();
     const key = await deriveKey($("#pass").value, env);
-    DATA = await decrypt(key, env);
+    DATA = prep(await decrypt(key, env));
     await rememberKey(key, env.salt);
     $("#pass").value = "";
     show();
-  } catch (e) { $("#err").textContent = e.name === "OperationError" ? "Wrong passphrase" : e.message; }
+  } catch (e) { $("#err").textContent = errText(e); }
 });
 // addEventListener (not onkeydown = …): returning false from an on-handler would swallow every keystroke.
 $("#pass").addEventListener("keydown", (e) => { if (e.key === "Enter") $("#unlock").click(); });
@@ -236,17 +253,31 @@ $("#pass").addEventListener("keydown", (e) => { if (e.key === "Enter") $("#unloc
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => "&#" + c.charCodeAt(0) + ";");
 const norm = (s) => String(s ?? "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/ß/g, "ss");
 const pretty = (s) => String(s ?? "").replace(/_/g, " ");
-const today = new Date().toISOString().slice(0, 10);
-const catOf = (id) => DATA.categories.find((c) => c.id === id) || { emoji: "📦", name: "", color: "#78716c", template: "generic" };
+const today = () => localDay(new Date()); // local calendar day, evaluated at call time
+const safeColor = (c) => (/^#[0-9a-f]{3,8}$/i.test(String(c ?? "")) ? String(c) : "#78716c");
+const tint = (c) => `color-mix(in srgb, ${safeColor(c)} 13%, transparent)`;
+const catOf = (id) => { const c = (DATA.categories || []).find((x) => x.id === id); return c ? { ...c, color: safeColor(c.color) } : { emoji: "📦", name: "", color: "#78716c", template: "generic" }; };
+// Only http(s) links survive; returns an HTML-escaped URL or null. Bare domains get https://.
+function safeUrl(u) {
+  let v = String(u ?? "").trim();
+  if (!v) return null;
+  if (!/^https?:\/\//i.test(v)) { if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+(:\d+)?([/?#].*)?$/i.test(v)) return null; v = "https://" + v; }
+  try { const x = new URL(v); return (x.protocol === "http:" || x.protocol === "https:") && !x.username && !x.password ? esc(x.href) : null; } catch { return null; }
+}
+const safeImg = (u) => { const v = String(u ?? "").trim(); return /^data:image\/(png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(v) || /^https?:\/\/[^\s"'<>]+$/i.test(v) ? esc(v) : null; };
+const igHandle = (v) => { const h = String(v ?? "").trim().replace(/^@/, ""); return /^[A-Za-z0-9._]{1,30}$/.test(h) ? h : null; };
 const fmtDate = (d) => {
   if (!d.date_start) return "";
   const f = (v) => new Date(v + "T12:00").toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
-  return (d.date_end && d.date_end !== d.date_start ? f(d.date_start) + " – " + f(d.date_end) : f(d.date_start)) + (d.time ? " · " + d.time : "");
+  return (d.date_end && d.date_end !== d.date_start ? f(d.date_start) + " – " + f(d.date_end) : f(d.date_start)) + (d.time ? " · " + esc(d.time) : ""); // result is HTML-safe (time escaped here, once)
 };
-const flames = (n) => (n ? "🔥".repeat(n) : "");
+const flames = (n) => "🔥".repeat(Math.max(0, Math.min(5, Math.round(Number(n)) || 0)));
 const isHome = (s) => ["munich", "munchen"].includes(norm(s.city)) || norm(s.city) === norm(DATA.home_city) || (s.lat && Math.abs(s.lat - 48.137) < 0.2 && Math.abs(s.lng - 11.575) < 0.3);
-const mapsLink = (s) => s.maps_url || `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent([s.name || s.title, s.address || s.venue, s.city || "München"].filter(Boolean).join(", "))}`;
+const mapsLink = (s) => safeUrl(s.maps_url) || safeUrl(`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent([s.name || s.title, s.address || s.venue, s.city || "München"].filter(Boolean).join(", "))}`);
 const km = (a, b) => { const r = Math.PI / 180, x = (b.lng - a.lng) * r * Math.cos(((a.lat + b.lat) / 2) * r); return Math.hypot(x, (b.lat - a.lat) * r) * 6371; };
+// Items near the home centre without an address only have a city-level position: no distances or "near me" for them.
+const HOME_C = { lat: 48.1372, lng: 11.5755 };
+const approx = (s) => s.lat != null && s.lng != null && !s.address && km(HOME_C, { lat: +s.lat, lng: +s.lng }) < 0.08;
 const fmtKm = (d) => (d < 1 ? Math.round(d * 1000 / 10) * 10 + " m" : d.toFixed(1) + " km");
 const VENUE = { restaurant: "🍽️ Restaurant", fine_dining: "✨ Fine dining", cafe: "☕ Café", bakery: "🥖 Bakery", bar: "🍸 Bar", wine_bar: "🍷 Wine bar", pub: "🍺 Pub", street_food: "🌯 Street food", food_truck: "🚚 Food truck", market: "🧺 Market", ice_cream: "🍦 Ice cream", rooftop: "🌇 Rooftop" };
 const MEAL = { breakfast: "🥐 Breakfast", brunch: "🍳 Brunch", lunch: "🥗 Lunch", dinner: "🍝 Dinner", snack: "🥨 Snack", dessert: "🍰 Dessert", late_night: "🌙 Late night" };
@@ -255,8 +286,9 @@ const SERVICE = { dine_in: "🪑 Sit down", takeaway: "🥡 To go", delivery: "�
 // Opening hours (copy of shared/hours.ts): 7 strings Mon..Sun, "12:00-22:00", "closed", "" = unknown.
 const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const PRICE = ["Free", "$", "$$", "$$$", "$$$$"];
-const mins = (t) => { const [h, m] = t.split(":").map(Number); return h * 60 + m; };
-const ranges = (day) => !day || day === "closed" ? [] : day.split(/,\s*/).map((r) => { const [a, b] = r.split("-").map(mins); return [a, b <= a ? b + 1440 : b]; });
+const priceTxt = (p) => PRICE[Math.round(Number(p))] ?? "";
+const mins = (t) => { const [h, m] = String(t).split(":").map(Number); return h * 60 + m; };
+const ranges = (day) => !day || day === "closed" ? [] : String(day).split(/,\s*/).map((r) => { const [a, b] = r.split("-").map(mins); return [a, b <= a ? b + 1440 : b]; });
 const hhmm = (m) => String(Math.floor(m / 60) % 24).padStart(2, "0") + ":" + String(m % 60).padStart(2, "0");
 function openState(hours, at = new Date()) {
   if (!hours || hours.length !== 7) return null;
@@ -284,16 +316,16 @@ const activeFilters = () => (F.visited !== "all" ? 1 : 0) + F.genres.length + F.
 
 /** Items for the current tab + category (before sub-filters): used to offer only filters that exist. */
 function scope() {
-  let list = DATA.items.filter((s) => S.cat === "all" || s.category === S.cat);
+  let list = (DATA.items || []).filter((s) => S.cat === "all" || s.category === S.cat);
   if (S.tab === "home") list = list.filter(isHome);
   else if (S.tab === "saved") list = list.filter((s) => s.saved);
-  else if (S.tab === "upcoming") list = list.filter((s) => s.date_start && (s.date_end || s.date_start) >= today);
+  else if (S.tab === "upcoming") list = list.filter((s) => s.date_start && (s.date_end || s.date_start) >= today());
   return list;
 }
 function filtered() {
   const q = $("#q").value.trim();
   if (S.tab === "discover") {
-    return DATA.discover.filter((d) => (S.topic === "found" ? d.found : !d.found && (S.topic === "all" || d.topic === S.topic)) && matches(d, q) &&
+    return (DATA.discover || []).filter((d) => (S.topic === "found" ? d.found : !d.found && (S.topic === "all" || d.topic === S.topic)) && matches(d, q) &&
       (!F.areas.length || F.areas.includes(d.neighborhood)) && (!F.genres.length || F.genres.some((g) => (d.genres || []).includes(g))) && inDates(d));
   }
   let list = scope().filter((s) =>
@@ -301,10 +333,10 @@ function filtered() {
     anyOf(F.drinks, s.drinks) && anyOf(F.service, s.service) && (!F.areas.length || F.areas.includes(s.neighborhood)) &&
     (!F.types.length || F.types.includes(norm(s.type))) && anyOf(F.tags, (s.tags || []).map(norm)) && (s.rating || 0) >= F.minRating && (F.visited === "all" || (F.visited === "yes") === Boolean(s.visited)) &&
     (S.tab !== "upcoming" || inDates(s)));
-  if (S.near) list = list.filter((s) => s.lat).sort((a, b) => km(S.near, a) - km(S.near, b));
+  if (S.near) list = list.filter((s) => s.lat && !approx(s)).sort((a, b) => km(S.near, a) - km(S.near, b));
   else if (S.tab === "upcoming") list.sort((a, b) => a.date_start.localeCompare(b.date_start));
   else if (S.tab === "home") list.sort((a, b) => (b.rating || 0) - (a.rating || 0));
-  else if (!q) list.sort((a, b) => b.created_at.localeCompare(a.created_at));
+  else if (!q) list.sort((a, b) => (b.created_at || "").localeCompare(a.created_at || ""));
   return list;
 }
 
@@ -316,34 +348,38 @@ function show() {
   render();
 }
 function chipsHtml() {
+  if (S.tab === "plans") return "";
   if (S.tab === "discover") {
-    const feed = DATA.discover.filter((d) => !d.found);
+    const feed = (DATA.discover || []).filter((d) => !d.found);
     const topics = [...new Set(feed.map((d) => d.topic))].filter((t) => t !== "music");
-    const TOPIC = { music: "🎧 Techno", food: "🍜 Food", thrift: "🧥 Thrift", jewellery: "💍 Jewellery", flea_market: "🧺 Flohmarkt", festival: "🎪 Festivals", event: "🎟️ Events", car_meet: "🏎️ Car meets", unique: "✨ Unique" };
+    const TOPIC = { music: "🎧 Techno", food: "🍜 Food", thrift: "🧥 Thrift", jewellery: "💍 Jewellery", flea_market: "🧺 Flohmarkt", festival: "🎪 Festivals", event: "🎟️ Events", car_meet: "🏎️ Car meets", unique: "✨ Unique", outdoors: "🌳 Parks & walks", activity: "🧗 Activities" };
     const chip = (k, l) => `<button class="chip ${S.topic === k ? "on" : ""}" data-topic="${esc(k)}">${esc(l)}</button>`;
-    return [chip("all", "All"), feed.some((d) => d.topic === "music") ? chip("music", TOPIC.music) : "", DATA.discover.some((d) => d.found) ? chip("found", "🔎 Found places") : "", ...topics.map((t) => chip(t, TOPIC[t] || pretty(t)))].join("");
+    return [chip("all", "All"), feed.some((d) => d.topic === "music") ? chip("music", TOPIC.music) : "", (DATA.discover || []).some((d) => d.found) ? chip("found", "🔎 Found places") : "", ...topics.map((t) => chip(t, TOPIC[t] || pretty(t)))].join("");
   }
-  const used = new Set(DATA.items.map((i) => i.category));
-  return ['<button class="chip ' + (S.cat === "all" ? "on" : "") + '" data-cat="all">Everything</button>', ...DATA.categories.filter((c) => used.has(c.id)).map((c) => `<button class="chip ${S.cat === c.id ? "on" : ""}" data-cat="${c.id}">${c.emoji} ${esc(c.name)}</button>`)].join("");
+  const used = new Set((DATA.items || []).map((i) => i.category));
+  return ['<button class="chip ' + (S.cat === "all" ? "on" : "") + '" data-cat="all">Everything</button>', ...(DATA.categories || []).filter((c) => used.has(c.id)).map((c) => `<button class="chip ${S.cat === c.id ? "on" : ""}" data-cat="${esc(c.id)}">${esc(c.emoji)} ${esc(c.name)}</button>`)].join("");
 }
 function itemHtml(s) {
   const c = catOf(s.category);
   const sub = [s.type || VENUE[(s.venues || [])[0]]?.replace(/^\S+ /, ""), (s.cuisines || [])[0], s.neighborhood || s.city].filter(Boolean).join(" · ");
   const mini = [...(s.meals || []).map((x) => MEAL[x]), ...(s.drinks || []).slice(0, 2).map(pretty), ...(s.service || []).map((x) => SERVICE[x])].filter(Boolean).slice(0, 4).map((x) => `<span>${esc(x)}</span>`).join("");
-  const thumb = s.thumb ? `<img class="thumb" src="${s.thumb}" alt="" loading="lazy" />` : `<span class="thumb" style="background:${c.color}22">${c.emoji}</span>`;
+  const img = safeImg(s.thumb);
+  const thumb = img ? `<img class="thumb" src="${img}" alt="" loading="lazy" />` : `<span class="thumb" style="background:${tint(c.color)}">${esc(c.emoji)}</span>`;
+  const pr = located(s) && s.price != null ? priceTxt(s.price) : "";
   const st = located(s) ? openState(s.hours) : null;
   const meta = [
-    st ? `<span class="${st.open ? "open" : ""}">${st.text}</span>` : "",
-    located(s) && s.price != null ? `<span class="price">${PRICE[s.price]}</span>` : "",
-    S.near && s.lat ? `<span>${fmtKm(km(S.near, s))}</span>` : "",
+    st ? `<span class="${st.open ? "open" : ""}">${esc(st.text)}</span>` : "",
+    pr ? `<span class="price">${esc(pr)}</span>` : "",
+    S.near && s.lat && !approx(s) ? `<span>${fmtKm(km(S.near, s))}</span>` : "",
     s.visited ? `<span class="open">✓ been there</span>` : "",
   ].filter(Boolean).join("");
-  return `<button class="item" data-id="${s.id}">${thumb}<span style="flex:1;min-width:0"><div style="display:flex;align-items:baseline;gap:6px"><span class="name">${esc(s.name)}</span><span class="flames">${flames(s.rating)}</span></div>${sub ? `<div class="sub">${esc(sub)}</div>` : ""}${s.date_start ? `<div class="date">${fmtDate(s)}</div>` : ""}${meta ? `<div class="meta">${meta}</div>` : ""}${mini ? `<div class="mini">${mini}</div>` : ""}</span></button>`;
+  return `<button class="item" data-id="${esc(s.id)}">${thumb}<span style="flex:1;min-width:0"><div style="display:flex;align-items:baseline;gap:6px"><span class="name">${esc(s.name)}</span><span class="flames">${flames(s.rating)}</span></div>${sub ? `<div class="sub">${esc(sub)}</div>` : ""}${s.date_start ? `<div class="date">${fmtDate(s)}</div>` : ""}${meta ? `<div class="meta">${meta}</div>` : ""}${mini ? `<div class="mini">${mini}</div>` : ""}</span></button>`;
 }
 function discoverHtml(d) {
-  const pic = d.image ? `<img class="thumb" src="${d.image}" alt="" loading="lazy" />` : `<span class="thumb" style="background:var(--soft)">🔭</span>`;
+  const di = safeImg(d.image);
+  const pic = di ? `<img class="thumb" src="${di}" alt="" loading="lazy" />` : `<span class="thumb" style="background:var(--soft)">🔭</span>`;
   const g = (d.genres || []).map((x) => `<span>${esc((DATA.genres || {})[x] || pretty(x))}</span>`).join("");
-  return `<button class="item" data-did="${d.id}">${pic}<span style="flex:1;min-width:0"><span class="name">${esc(d.title)}</span>${g ? `<div class="mini">${g}</div>` : ""}${d.collective ? `<div class="sub">by ${esc(d.collective)}</div>` : ""}<div class="sub">${esc([pretty(d.topic), d.neighborhood || d.venue].filter(Boolean).join(" · "))}</div>${d.date_start ? `<div class="date">${fmtDate(d)}</div>` : ""}${d.why ? `<div class="sub" style="font-style:italic">✨ ${esc(d.why)}</div>` : ""}</span></button>`;
+  return `<button class="item" data-did="${esc(d.id)}">${pic}<span style="flex:1;min-width:0"><span class="name">${esc(d.title)}</span>${g ? `<div class="mini">${g}</div>` : ""}${d.collective ? `<div class="sub">by ${esc(d.collective)}</div>` : ""}<div class="sub">${esc([pretty(d.topic), d.neighborhood || d.venue].filter(Boolean).join(" · "))}</div>${d.date_start ? `<div class="date">${fmtDate(d)}</div>` : ""}${d.why ? `<div class="sub" style="font-style:italic">✨ ${esc(d.why)}</div>` : ""}</span></button>`;
 }
 function render() {
   remember();
@@ -351,7 +387,7 @@ function render() {
   $("#chips").innerHTML = chipsHtml();
   const datesOn = S.tab === "upcoming" || S.tab === "discover";
   $("#dates").classList.toggle("hidden", !datesOn);
-  if (datesOn) $("#dates").innerHTML = DATE_PRESETS.map(([k, l]) => `<button class="chip small ${D.preset === k ? "accent" : ""}" data-date="${k}">${l}</button>`).join("") +
+  if (datesOn) $("#dates").innerHTML = DATE_PRESETS.map(([k, l]) => `<button class="chip small ${D.preset === k ? "accent" : ""}" data-date="${esc(k)}">${esc(l)}</button>`).join("") +
     `<button class="chip small ${D.preset === "custom" ? "accent" : ""}" data-pickdates="1">${customLabel()}</button>`;
   const n = activeFilters();
   $("#filterBtn").innerHTML = "⚙︎ Filter" + (n ? `<span class="badge">${n}</span>` : "");
@@ -360,6 +396,10 @@ function render() {
   $("#viewBtn").textContent = S.view === "map" ? "☰ List" : "🗺 Map";
   const list = filtered();
   if (S.view === "map") { renderMap(list); return; }
+  if (S.tab === "plans") {
+    $("#list").innerHTML = `<div class="count">${plans().length} saved plan${plans().length === 1 ? "" : "s"}</div>` + plansHtml() + `<div class="foot">Plans are made and saved on your Mac (Plan → Save) and come here with the 📱 sync.</div>`;
+    return;
+  }
   let html = `<div class="count">${list.length} ${S.tab === "discover" ? "finds" : "places & things"}${S.near ? " · nearest first" : ""}</div>`;
   if (S.tab === "discover") {
     const dated = list.filter((d) => d.date_start).sort((a, b) => a.date_start.localeCompare(b.date_start));
@@ -380,7 +420,7 @@ function countBy(list, pick) {
 }
 function openFilters() {
   const keep = $("#sheet").classList.contains("hidden") ? 0 : $("#panel").scrollTop; // stay put while toggling chips
-  const list = S.tab === "discover" ? DATA.discover : scope();
+  const list = S.tab === "discover" ? (DATA.discover || []) : scope();
   const tpl = S.cat === "all" ? "all" : catOf(S.cat).template;
   const group = (label, key, entries, labels) => {
     if (!entries.length) return "";
@@ -411,7 +451,7 @@ function openFilters() {
 }
 
 // ---------- map (MapLibre, loaded only when needed) ----------
-let MAP = null, mapReady = false, userMarker = null;
+let MAP = null, mapReady = false, userMarker = null, mapInit = null;
 function loadMapLib() {
   if (window.maplibregl) return Promise.resolve();
   return new Promise((res, rej) => {
@@ -454,13 +494,20 @@ function drawBadge(emoji, color, star) {
   g.fillStyle = star ? "#f5a524" : "#ffffff"; g.beginPath(); g.arc(r, r, r - 2 * ratio, 0, Math.PI * 2); g.fill();
   g.shadowBlur = 0;
   g.fillStyle = color; g.beginPath(); g.arc(r, r, r - (star ? 5 : 4) * ratio, 0, Math.PI * 2); g.fill();
-  g.font = `${17 * ratio}px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif`;
-  g.textAlign = "center"; g.textBaseline = "middle"; g.fillText(emoji, r, r + 1.5 * ratio);
+  // Plan stops are numbers: draw them as bold white text (emoji fonts don't draw plain digits nicely).
+  const num = /^\d+$/.test(emoji);
+  g.font = num ? `700 ${16 * ratio}px -apple-system, "Helvetica Neue", sans-serif` : `${17 * ratio}px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif`;
+  if (num) g.fillStyle = "#ffffff";
+  g.textAlign = "center"; g.textBaseline = "middle"; g.fillText(emoji, r, r + (num ? 1 : 1.5) * ratio);
   return g.getImageData(0, 0, size, size);
 }
-async function ensureMap() {
+// One shared init promise: two quick render() calls during the slow first load must not create two maps.
+function ensureMap() {
   $("#mapWrap").style.top = $("header").getBoundingClientRect().bottom + "px";
-  if (MAP) return;
+  if (!mapInit) mapInit = initMap().catch((e) => { mapInit = null; throw e; });
+  return mapInit;
+}
+async function initMap() {
   await loadMapLib();
   MAP = new maplibregl.Map({ container: "map", style: await styleJson(), center: [11.5755, 48.1372], zoom: 12.5, attributionControl: { compact: true } });
   MAP.addControl(new maplibregl.NavigationControl({ showCompass: false }), "bottom-right");
@@ -469,12 +516,19 @@ async function ensureMap() {
     if (kind === "b" && !MAP.hasImage(e.id)) MAP.addImage(e.id, drawBadge(emoji, color, star === "1"), { pixelRatio: 2 });
   });
   MAP.on("load", () => {
+    // Route line of a saved plan (under the badges).
+    MAP.addSource("route", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
+    MAP.addLayer({ id: "route-casing", type: "line", source: "route", paint: { "line-color": "#ffffff", "line-width": 8, "line-opacity": 0.9 }, layout: { "line-cap": "round", "line-join": "round" } });
+    MAP.addLayer({ id: "route", type: "line", source: "route", paint: { "line-color": "#ff5a36", "line-width": 4.5 }, layout: { "line-cap": "round", "line-join": "round" } });
     MAP.addSource("pts", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
     MAP.addLayer({ id: "pts", type: "symbol", source: "pts", layout: { "icon-image": ["get", "icon"], "icon-size": ["interpolate", ["linear"], ["zoom"], 10, 0.8, 15, 1], "icon-allow-overlap": true } });
     MAP.addLayer({ id: "lbl", type: "symbol", source: "pts", minzoom: 12.5, layout: { "text-field": ["get", "name"], "text-font": ["Noto Sans Bold"], "text-size": 12, "text-offset": [0, 1.4], "text-anchor": "top", "text-optional": true }, paint: { "text-color": S.mapStyle === "night" ? "#f4eee7" : "#1d1a17", "text-halo-color": S.mapStyle === "night" ? "#14110f" : "#fff", "text-halo-width": 1.5 } });
     MAP.on("click", "pts", (e) => {
-      const p = e.features[0].properties;
-      if (p.kind === "d") openDiscover(DATA.discover.find((d) => d.id === p.id)); else openItem(DATA.items.find((s) => s.id === p.id));
+      const p = e.features && e.features[0] && e.features[0].properties;
+      if (!p) return;
+      const it = p.kind === "d" ? (DATA.discover || []).find((d) => d.id === p.id) : (DATA.items || []).find((s) => s.id === p.id);
+      if (!it) return;
+      if (p.kind === "d") openDiscover(it); else openItem(it);
     });
     mapReady = true;
     renderMap(filtered());
@@ -485,9 +539,19 @@ async function renderMap(list) {
   $("#mapWrap").classList.remove("hidden");
   try { await ensureMap(); } catch (e) { $("#list").innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
   document.querySelectorAll(".styles button").forEach((b) => b.classList.toggle("on", b.dataset.style === S.mapStyle));
-  const located = list.filter((s) => s.lat != null && s.lng != null);
-  $("#mapCount").textContent = `${located.length} on the map`;
+  if (S.tab === "plans") {
+    const p = plans().find((x) => x.id === S.planId) || plans()[0];
+    $("#mapCount").textContent = p ? p.title : "No saved plans";
+    if (mapReady) renderPlanMap();
+    return;
+  }
+  const td = today();
+  const isPast = (s) => s.date_start && (s.date_end || s.date_start) < td;
+  const past = list.filter((s) => s.lat != null && isPast(s)).length;
+  const located = list.filter((s) => s.lat != null && s.lng != null && (S.showPast || !isPast(s)));
+  $("#mapCount").innerHTML = `${located.length} on the map` + (past ? ` · <button data-past="1" style="border:0;background:none;color:var(--accent);font-weight:600;padding:0">${S.showPast ? "hide past" : `+${past} past`}</button>` : "");
   if (!mapReady) return;
+  MAP.getSource("route").setData({ type: "FeatureCollection", features: [] });
   for (const s of located) { const id = badgeId(s.title ? "🔭" : catOf(s.category).emoji, s.title ? "#0891b2" : catOf(s.category).color, !s.title && (s.rating || 0) >= 4); if (!MAP.hasImage(id)) { const [, e, c, st] = id.split("|"); MAP.addImage(id, drawBadge(e, c, st === "1"), { pixelRatio: 2 }); } }
   MAP.getSource("pts").setData({ type: "FeatureCollection", features: located.map((s) => ({ type: "Feature", geometry: { type: "Point", coordinates: [s.lng, s.lat] }, properties: { id: s.id, kind: s.title ? "d" : "s", name: s.name || s.title, icon: badgeId(s.title ? "🔭" : catOf(s.category).emoji, s.title ? "#0891b2" : catOf(s.category).color, !s.title && (s.rating || 0) >= 4) } })) });
   // Opens on Munich; only a search reframes (to the matches in Munich if there are any).
@@ -502,6 +566,58 @@ async function renderMap(list) {
   }
 }
 function hideMap() { $("#mapWrap").classList.add("hidden"); }
+
+// ---------- saved plans (made on the Mac) ----------
+const plans = () => (Array.isArray(DATA.plans) ? DATA.plans : []);
+const fmtDist = (m) => (m < 1000 ? Math.round(m / 10) * 10 + " m" : (m / 1000).toFixed(1) + " km");
+const fmtDur = (s) => { const m = Math.round(s / 60); return m < 60 ? m + " min" : Math.floor(m / 60) + " h " + (m % 60 ? (m % 60) + " min" : ""); };
+const pstops = (p) => (Array.isArray(p.stops) ? p.stops : []);
+const planMeta = (p) => [pstops(p).length + " stops", p.route ? fmtDist(p.route.distance) + " · " + fmtDur(p.route.duration) + (p.mode === "bike" ? " by bike" : " on foot") : ""].filter(Boolean).join(" · ");
+const planMaps = (p) => {
+  const st = pstops(p), o = st[0], d = st[st.length - 1];
+  if (!o || st.length < 2) return null;
+  const ll = (x) => (Number.isFinite(Number(x.lat)) && Number.isFinite(Number(x.lng)) ? Number(x.lat) + "," + Number(x.lng) : null);
+  const pts = st.map(ll);
+  if (pts.includes(null)) return null;
+  const via = pts.slice(1, -1).join("|");
+  return safeUrl(`https://www.google.com/maps/dir/?api=1&origin=${pts[0]}&destination=${pts[pts.length - 1]}${via ? "&waypoints=" + encodeURIComponent(via) : ""}&travelmode=${p.mode === "bike" ? "bicycling" : "walking"}`);
+};
+function plansHtml() {
+  if (!plans().length) return `<div class="empty">No saved plans yet.<br/>Make a plan on your Mac (Plan), press <b>Save</b>, then sync with 📱.</div>`;
+  return plans().map((p) => `<button class="item" data-plan="${esc(p.id)}"><span class="thumb" style="background:var(--soft)">🗺️</span><span style="flex:1;min-width:0"><span class="name">${esc(p.title)}</span><div class="sub">${esc(planMeta(p))}</div><div class="sub">${esc(pstops(p).map((x) => x.name).join(" → "))}</div></span></button>`).join("");
+}
+function openPlan(id) {
+  const p = plans().find((x) => x.id === id);
+  if (!p) return;
+  const legs = Array.isArray(p.route?.legs) ? p.route.legs : [];
+  const maps = planMaps(p);
+  $("#panel").innerHTML = `<div class="grab"></div><button class="x" data-close="1" aria-label="Close">✕</button>
+    <div class="sub">🗺️ Plan · ${esc(planMeta(p))}</div>
+    <h2>${esc(p.title)}</h2>
+    ${p.summary ? `<p class="sub">${esc(p.summary)}</p>` : ""}
+    <div class="actions"><a class="primary" href="#" data-planmap="${esc(p.id)}">🗺 Route on map</a>${maps ? `<a href="${maps}" target="_blank" rel="noreferrer">Google Maps</a>` : ""}</div>
+    ${pstops(p).map((x, i) => `${i > 0 && legs[i - 1] ? `<div class="sub" style="margin:2px 0 2px 44px">↓ ${fmtDur(legs[i - 1].duration)} · ${fmtDist(legs[i - 1].distance)}</div>` : ""}
+      <button class="item" data-stopref="${esc(x.ref)}"><span class="thumb" style="background:${tint(x.color)}">${esc(x.emoji)}</span><span style="flex:1;min-width:0"><span class="name">${i + 1}. ${esc(x.name)}</span>${x.time ? `<div class="date">${esc(x.time)}</div>` : ""}<div class="sub">${esc(x.reason)}</div></span></button>`).join("")}
+    ${Array.isArray(p.history) && p.history.length ? `<div class="label">Asked for</div><div class="sub">${p.history.map((h) => esc(h)).join(" → ")}</div>` : ""}`;
+  openSheet();
+}
+function renderPlanMap() {
+  const p = plans().find((x) => x.id === S.planId) || plans()[0];
+  $("#mapCount").textContent = p ? p.title : "No saved plans";
+  MAP.getSource("route").setData(Array.isArray(p?.route?.coordinates) ? { type: "Feature", geometry: { type: "LineString", coordinates: p.route.coordinates }, properties: {} } : { type: "FeatureCollection", features: [] });
+  if (!p) return MAP.getSource("pts").setData({ type: "FeatureCollection", features: [] });
+  const feats = pstops(p).map((x, i) => {
+    const col = safeColor(x.color);
+    const icon = badgeId(String(i + 1), col);
+    if (!MAP.hasImage(icon)) MAP.addImage(icon, drawBadge(String(i + 1), col, false), { pixelRatio: 2 });
+    const [kind, id] = String(x.ref || "").split(":");
+    return { type: "Feature", geometry: { type: "Point", coordinates: [x.lng, x.lat] }, properties: { id, kind: kind === "discover" ? "d" : "s", name: x.name, icon } };
+  });
+  MAP.getSource("pts").setData({ type: "FeatureCollection", features: feats });
+  const b = new maplibregl.LngLatBounds();
+  for (const c of (Array.isArray(p.route?.coordinates) ? p.route.coordinates : pstops(p).map((x) => [x.lng, x.lat]))) b.extend(c);
+  MAP.fitBounds(b, { padding: 60, maxZoom: 16, duration: 400 });
+}
 
 // ---------- near me ----------
 function toggleNear() {
@@ -525,40 +641,45 @@ function openSheet() { $("#panel").scrollTop = 0; $("#sheet").classList.remove("
 function openDates() {
   const t = localDay(new Date());
   $("#panel").innerHTML = `<div class="grab"></div><button class="x" data-close="1" aria-label="Close">✕</button><h2>Pick dates</h2>
-    <div class="label">From</div><input id="dFrom" class="input" type="date" value="${D.from || t}" min="${t}" />
-    <div class="label">To (optional, for a range)</div><input id="dTo" class="input" type="date" value="${D.to || ""}" min="${D.from || t}" />
+    <div class="label">From</div><input id="dFrom" class="input" type="date" value="${esc(D.from || t)}" min="${esc(t)}" />
+    <div class="label">To (optional, for a range)</div><input id="dTo" class="input" type="date" value="${esc(D.to || "")}" min="${esc(D.from || t)}" />
     <div class="sheetbar"><button class="ghost" data-date="any">Clear</button><button class="btn" data-applydates="1">Show</button></div>`;
   openSheet();
 }
 function openItem(s) {
+  if (!s) return;
   const c = catOf(s.category);
-  const web = s.website ? (/^https?:/.test(s.website) ? s.website : "https://" + s.website) : null;
+  const web = safeUrl(s.website), ig = igHandle(s.instagram), ml = s.lat || s.address ? mapsLink(s) : null, img = safeImg(s.thumb), st = located(s) ? openState(s.hours) : null;
   const chips = [...(s.venues || []).map((v) => VENUE[v] || pretty(v)), ...(s.cuisines || []), ...(s.meals || []).map((m) => MEAL[m] || m), ...(s.drinks || []).map(pretty), ...(s.service || []).map((x) => SERVICE[x] || x)].map((x) => `<span>${esc(x)}</span>`).join("");
-  const dist = S.near && s.lat ? ` · ${fmtKm(km(S.near, s))} away` : "";
+  const dist = S.near && s.lat && !approx(s) ? ` · ${fmtKm(km(S.near, s))} away` : "";
   $("#panel").innerHTML = `<div class="grab"></div><button class="x" data-close="1" aria-label="Close">✕</button>
-    <div class="sub">${c.emoji} ${esc(c.name)}${s.saved ? " · 🔖 saved" : ""}${s.visited ? " · ✓ been there" : ""}</div>
+    <div class="sub">${esc(c.emoji)} ${esc(c.name)}${s.saved ? " · 🔖 saved" : ""}${s.visited ? " · ✓ been there" : ""}</div>
     <h2>${esc(s.name)}</h2>
-    <div class="sub">${esc([s.type, s.neighborhood, s.city, located(s) && s.price != null ? PRICE[s.price] : null].filter(Boolean).join(" · "))}${dist} <span style="color:var(--accent)">${flames(s.rating)}</span></div>
+    <div class="sub">${esc([s.type, s.neighborhood, s.city, located(s) && s.price != null ? priceTxt(s.price) : null].filter(Boolean).join(" · "))}${dist} <span style="color:var(--accent)">${flames(s.rating)}</span></div>
+    ${approx(s) ? `<div class="sub">Approximate location (no address yet)</div>` : ""}
     ${s.date_start ? `<div class="date" style="font-size:15px">${fmtDate(s)}</div>` : ""}
-    <div class="actions">${s.lat || s.address ? `<a class="primary" href="${mapsLink(s)}" target="_blank" rel="noreferrer">Google Maps</a>` : ""}${web ? `<a href="${web}" target="_blank" rel="noreferrer">Website</a>` : ""}${s.instagram ? `<a href="https://instagram.com/${esc(s.instagram)}" target="_blank" rel="noreferrer">@${esc(s.instagram)}</a>` : ""}</div>
-    ${located(s) && openState(s.hours) ? `<details style="margin:8px 0"><summary class="${openState(s.hours).open ? "open" : "sub"}" style="font-size:14px">${openState(s.hours).text} <span class="sub">· all hours</span></summary><div class="hours">${weekLines(s.hours).map(([d, h]) => `<span>${d}</span><span>${esc(h)}</span>`).join("")}</div></details>` : ""}
+    <div class="actions">${ml ? `<a class="primary" href="${ml}" target="_blank" rel="noreferrer">Google Maps</a>` : ""}${web ? `<a href="${web}" target="_blank" rel="noreferrer">Website</a>` : ""}${ig ? `<a href="https://instagram.com/${ig}" target="_blank" rel="noreferrer">@${ig}</a>` : ""}</div>
+    ${st ? `<details style="margin:8px 0"><summary class="${st.open ? "open" : "sub"}" style="font-size:14px">${esc(st.text)} <span class="sub">· all hours</span></summary><div class="hours">${weekLines(s.hours).map(([d, h]) => `<span>${esc(d)}</span><span>${esc(h)}</span>`).join("")}</div></details>` : ""}
     ${s.official ? `<div class="quote">${esc(s.official)} <small>· ${esc(s.official_source || "")}</small></div>` : ""}
     ${s.description ? `<p>${esc(s.description)}</p>` : ""}
     ${chips ? `<div class="mini">${chips}</div>` : ""}
     ${(s.dishes || []).length ? `<div class="label">Dishes</div><p style="margin:4px 0">${esc(s.dishes.join(" · "))}</p>` : ""}
     ${s.notes ? `<div class="label">My notes</div><p style="margin:4px 0">${esc(s.notes)}</p>` : ""}
     ${s.address ? `<div class="label">Address</div><p style="margin:4px 0">${esc(s.address)}</p>` : ""}
-    ${s.thumb ? `<img class="big" src="${s.thumb}" alt="" />` : ""}`;
+    ${img ? `<img class="big" src="${img}" alt="" />` : ""}`;
   openSheet();
 }
 function openDiscover(d) {
+  if (!d) return;
+  const img = safeImg(d.image), ml = d.lat || d.address ? mapsLink(d) : null, link = safeUrl(d.url);
   $("#panel").innerHTML = `<div class="grab"></div><button class="x" data-close="1" aria-label="Close">✕</button>
-    ${d.image ? `<img class="big" src="${d.image}" alt="" />` : ""}
+    ${img ? `<img class="big" src="${img}" alt="" />` : ""}
     <div class="sub">🔭 Discover · ${esc(pretty(d.topic))}</div>
     <h2>${esc(d.title)}</h2>
     ${d.date_start ? `<div class="date" style="font-size:15px">${fmtDate(d)}</div>` : ""}
     <div class="sub">${esc([d.venue, d.neighborhood, d.address, d.price].filter(Boolean).join(" · "))}</div>
-    <div class="actions">${d.lat || d.address ? `<a class="primary" href="${mapsLink(d)}" target="_blank" rel="noreferrer">Google Maps</a>` : ""}${d.url ? `<a href="${esc(d.url)}" target="_blank" rel="noreferrer">${esc(d.source || "Source")}</a>` : ""}</div>
+    ${approx(d) ? `<div class="sub">Approximate location (no address yet)</div>` : ""}
+    <div class="actions">${ml ? `<a class="primary" href="${ml}" target="_blank" rel="noreferrer">Google Maps</a>` : ""}${link ? `<a href="${link}" target="_blank" rel="noreferrer">${esc(d.source || "Source")}</a>` : ""}</div>
     ${d.description ? `<p>${esc(d.description)}</p>` : ""}
     ${(d.genres || []).length ? `<div class="mini">${d.genres.map((x) => `<span>${esc((DATA.genres || {})[x] || pretty(x))}</span>`).join("")}</div>` : ""}
     ${d.collective ? `<p class="sub">Hosted by ${esc(d.collective)}</p>` : ""}
@@ -569,7 +690,7 @@ function openDiscover(d) {
 // ---------- events ----------
 const resetFilters = () => { for (const k of Object.keys(F)) F[k] = Array.isArray(F[k]) ? [] : 0; F.visited = "all"; };
 document.addEventListener("click", (e) => {
-  const t = e.target.closest("button, #sheet");
+  const t = e.target.closest("button, a[data-planmap], #sheet");
   if (!t) return;
   if (t.id === "sheet") { if (e.target.id === "sheet") $("#sheet").classList.add("hidden"); return; }
   if (t.dataset.tab) {
@@ -586,14 +707,23 @@ document.addEventListener("click", (e) => {
   if (t.dataset.clear) { resetFilters(); render(); return openFilters(); }
   if (t.dataset.date) { D = { preset: t.dataset.date }; $("#sheet").classList.add("hidden"); window.scrollTo(0, 0); return render(); }
   if (t.dataset.pickdates) return openDates();
+  if (t.dataset.past) { S.showPast = !S.showPast; return render(); }
+  if (t.dataset.plan) return openPlan(t.dataset.plan);
+  if (t.dataset.planmap) { e.preventDefault(); S.planId = t.dataset.planmap; S.view = "map"; $("#sheet").classList.add("hidden"); return render(); }
+  if (t.dataset.stopref) {
+    const [kind, id] = t.dataset.stopref.split(":");
+    const it = kind === "discover" ? (DATA.discover || []).find((d) => d.id === id) : (DATA.items || []).find((x) => x.id === id);
+    if (it) return kind === "discover" ? openDiscover(it) : openItem(it);
+    return;
+  }
   if (t.dataset.applydates) { const from = $("#dFrom").value, to = $("#dTo").value; D = from ? { preset: "custom", from, to: to || undefined } : { preset: "any" }; $("#sheet").classList.add("hidden"); return render(); }
   if (t.dataset.close) { $("#sheet").classList.add("hidden"); return; }
-  if (t.dataset.style) { S.mapStyle = t.dataset.style; localStorage.setItem("spotdrop.mapstyle", S.mapStyle); MAP?.remove(); MAP = null; mapReady = false; return render(); }
+  if (t.dataset.style) { S.mapStyle = t.dataset.style; localStorage.setItem("spotdrop.mapstyle", S.mapStyle); MAP?.remove(); MAP = null; mapReady = false; mapInit = null; return render(); }
   if (t.id === "filterBtn") return openFilters();
   if (t.id === "nearBtn") return toggleNear();
   if (t.id === "viewBtn") { S.view = S.view === "map" ? "list" : "map"; if (S.view === "list") hideMap(); return render(); }
-  if (t.dataset.id) return openItem(DATA.items.find((s) => s.id === t.dataset.id));
-  if (t.dataset.did) return openDiscover(DATA.discover.find((d) => d.id === t.dataset.did));
+  if (t.dataset.id) { const it = (DATA.items || []).find((s) => s.id === t.dataset.id); return it ? openItem(it) : undefined; }
+  if (t.dataset.did) { const it = (DATA.discover || []).find((d) => d.id === t.dataset.did); return it ? openDiscover(it) : undefined; }
   if (t.id === "lockBtn") { localStorage.removeItem(KEY_STORE); location.reload(); }
 });
 // Search: debounce, "Search"/Enter or scrolling closes the keyboard, Cancel clears.

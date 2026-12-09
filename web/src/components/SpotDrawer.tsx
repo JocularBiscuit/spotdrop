@@ -4,6 +4,8 @@ import {
 } from "lucide-react";
 import { DRINKS, MEALS, PLATFORMS, PRICE, RATING_LABEL, SERVICE, VENUES } from "../../../shared/vocab.ts";
 import { formatDateRange } from "./CalendarView.tsx";
+import { HOME } from "../filters.ts";
+import { isApprox } from "../../../shared/geo.ts";
 import { weekLines } from "../../../shared/hours.ts";
 import { api, imageFiles, imageUrl, isProcessing, thumbUrl, type Category, type Collection, type Spot } from "../api.ts";
 import { Button, Chip, cx, inputCls, OpenNow, SaveButton, Select, Switch, Section, SpecialnessPicker, TagInput, ToggleGroup } from "./ui.tsx";
@@ -407,6 +409,9 @@ export function SpotDrawer({ spot, all, categories, collections, aiOn, onClose, 
                   />
                   <Field value={spot.handle} onSave={(v) => patch({ handle: v?.replace(/^@/, "") ?? null })} placeholder="handle" icon={<AtSign size={15} />} />
                 </div>
+              )}
+              {located && isApprox(spot, HOME.center) && (
+                <p className="px-1 text-xs text-muted">Approximate location: no address yet, so the pin sits in the city centre. Add an address below to place it.</p>
               )}
               {(mapsLink || webLink || spot.instagram || profileLink || spot.date_start) && (
                 <div className="flex flex-wrap gap-2 pt-1">

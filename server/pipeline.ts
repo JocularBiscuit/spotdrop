@@ -9,6 +9,7 @@ import { DRINKS, LOCATED_TEMPLATES, MEALS, PLATFORMS, SERVICE, VENUES } from "..
 import { classifyLocally, findListedPlaces } from "./local-classify.ts";
 import { getRules, learnedScores, relevantExamples } from "./learn.ts";
 import { needsOfficial, queueOfficial } from "./official.ts";
+import { cleanCoord, cleanDate, cleanHttpUrl, cleanPrice, cleanTime, cleanWebsite } from "./validate.ts";
 import { formatOcrForModel, ocrImage, ocrSignal, type OcrLine } from "./ocr.ts";
 
 export interface ProcessOptions {
@@ -224,7 +225,7 @@ const pick = <T extends string>(values: unknown, allowed: Record<T, unknown>) =>
   (Array.isArray(values) ? values : []).filter((v): v is T => typeof v === "string" && v in allowed);
 const cleanList = (values: unknown, max = 12) =>
   [...new Set((Array.isArray(values) ? values : []).filter((v) => typeof v === "string" && v.trim()).map((v) => (v as string).trim()))].slice(0, max);
-const isoDate = (v: unknown) => (typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v)) ? v : null);
+const isoDate = cleanDate;
 const stripAt = (v: string | null | undefined) => (v ? v.trim().replace(/^@/, "") || null : null);
 
 /** Validate model output (also covers the non-strict fallback) and write it, without clobbering fields the user edited. */
@@ -246,8 +247,8 @@ async function applyResult(id: string, s: ExtractedItem, researched: boolean, us
     city: s.city || null,
     country: s.country || null,
     address: located ? s.address || null : null,
-    lat: typeof s.lat === "number" ? s.lat : null,
-    lng: typeof s.lng === "number" ? s.lng : null,
+    lat: typeof s.lat === "number" ? cleanCoord(s.lat, 90) : null,
+    lng: typeof s.lng === "number" ? cleanCoord(s.lng, 180) : null,
     meals: pick(s.meals, MEALS),
     venue_types: pick(s.venue_types, VENUES),
     cuisines: cleanList(s.cuisines).map((t) => t.toLowerCase()),
@@ -255,11 +256,11 @@ async function applyResult(id: string, s: ExtractedItem, researched: boolean, us
     drinks: pick(s.drinks, DRINKS),
     service: pick(s.service, SERVICE),
     activity_type: template === "food" ? null : s.activity_type?.trim().toLowerCase() || null,
-    price: located && typeof s.price === "number" ? Math.max(0, Math.min(4, Math.round(s.price))) : null,
+    price: located && typeof s.price === "number" ? cleanPrice(s.price) : null,
     specialness: Math.max(1, Math.min(5, Math.round(Number(s.specialness) || 2))),
     specialness_reason: s.specialness_reason || null,
-    website: s.website || null,
-    maps_url: located ? s.maps_url || null : null,
+    website: cleanWebsite(s.website),
+    maps_url: located ? cleanHttpUrl(s.maps_url) : null,
     instagram: stripAt(s.instagram),
     handle: template === "account" ? stripAt(s.handle) : null,
     platform: template === "account" ? platform : null,
@@ -267,7 +268,7 @@ async function applyResult(id: string, s: ExtractedItem, researched: boolean, us
     source_handle: stripAt(s.source_handle),
     date_start: isoDate(s.date_start),
     date_end: isoDate(s.date_end) && isoDate(s.date_start) && isoDate(s.date_end)! >= isoDate(s.date_start)! ? isoDate(s.date_end) : null,
-    event_time: s.event_time?.trim() || null,
+    event_time: cleanTime(s.event_time),
     neighborhood: s.neighborhood?.trim() || null,
     // Only from a real web lookup; a run without one never erases what an earlier lookup found.
     ...(researched && s.official_description?.trim()

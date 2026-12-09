@@ -2,10 +2,15 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { GeoJSONSource, LngLatBounds, Map as MLMap, Marker, NavigationControl } from "maplibre-gl";
 import { autoBadges, badgeId, ensureBadgeIds } from "../mapBadges.ts";
 import "maplibre-gl/dist/maplibre-gl.css";
-import { ArrowDown, ArrowUp, Bike, ExternalLink, Footprints, Loader2, Plus, Route, Send, Sparkles, X } from "lucide-react";
-import { api, type Category, type DiscoverItem, type Plan, type PlanStop, type RouteResult, type Spot } from "../api.ts";
+import { ArrowDown, ArrowUp, Bike, Check, ExternalLink, FolderOpen, Footprints, Loader2, Plus, RotateCcw, Route, Save, Send, Sparkles, Trash2, X } from "lucide-react";
+import { api, type Category, type DiscoverItem, type Plan, type PlanStop, type RouteResult, type SavedPlan, type Spot } from "../api.ts";
 import { initialStyle, loadStyle } from "./MapView.tsx";
 import { cx } from "./ui.tsx";
+import { HOME } from "../filters.ts";
+import { isApprox } from "../../../shared/geo.ts";
+
+/** Parks, gardens, lakes and walks in the library (by type or name). */
+const OUTDOORS = /\b(park|garden|garten|walk|spaziergang|wanderung|hike|hiking|lake|see|isar|viewpoint|aussicht|trail|route)\b/i;
 
 /** A place that can be a stop: from the library or from Discover. */
 interface Place {
@@ -17,7 +22,7 @@ interface Place {
   color: string;
   sub: string;
   rating: number;
-  group: "food" | "drinks" | "do" | "shop" | "discover";
+  group: "food" | "drinks" | "outdoors" | "do" | "shop" | "discover";
   spotId?: string;
 }
 
@@ -57,6 +62,10 @@ export function PlanView({ spots, categories, aiOn, seed, onOpenSpot, toast }: {
   const [radius, setRadius] = useState(0.8);
   const [group, setGroup] = useState<"all" | Place["group"]>("all");
   const [discover, setDiscover] = useState<DiscoverItem[]>([]);
+  const [saved, setSaved] = useState<SavedPlan[]>([]);
+  const [showSaved, setShowSaved] = useState(false);
+  const [savedAt, setSavedAt] = useState<string | null>(null); // plan JSON at last save, to show "Saved ✓"
+  useEffect(() => { api.plans().then(setSaved).catch(() => {}); }, []);
 
   useEffect(() => {
     if (seed) setPlan(seed);
@@ -77,22 +86,24 @@ export function PlanView({ spots, categories, aiOn, seed, onOpenSpot, toast }: {
     const cats = new Map(categories.map((c) => [c.id, c]));
     const m = new Map<string, Place>();
     for (const s of spots) {
-      if (s.lat == null || s.lng == null || s.status !== "ready") continue;
+      // City-centre pins (no address) would send the route to the wrong place.
+      if (s.lat == null || s.lng == null || s.status !== "ready" || isApprox(s, HOME.center)) continue;
       const c = cats.get(s.category);
       const bar = s.venue_types.some((v) => ["bar", "wine_bar", "pub"].includes(v));
       m.set(`spot:${s.id}`, {
         ref: `spot:${s.id}`, spotId: s.id, name: s.name, lat: s.lat, lng: s.lng, emoji: c?.emoji ?? "📍", color: c?.color ?? "#ff5a36",
         sub: [s.neighborhood ?? s.city, s.venue_types[0]?.replace("_", " ") ?? s.activity_type, s.cuisines[0]].filter(Boolean).join(" · "),
         rating: (s.specialness ?? 2) + (s.favorite ? 1 : 0) - (s.visited ? 0.5 : 0),
-        group: c?.template === "food" ? (bar || s.category === "drinks" ? "drinks" : "food") : s.category === "shopping" ? "shop" : "do",
+        group: c?.template === "food" ? (bar || s.category === "drinks" ? "drinks" : "food") : s.category === "shopping" ? "shop" : OUTDOORS.test(`${s.activity_type ?? ""} ${s.name}`) ? "outdoors" : "do",
       });
     }
     for (const d of discover) {
       if (d.lat == null || d.lng == null || d.status === "hidden" || d.status === "disliked") continue;
       m.set(`discover:${d.id}`, {
-        ref: `discover:${d.id}`, name: d.title, lat: d.lat, lng: d.lng, emoji: "🔭", color: "#0891b2",
+        ref: `discover:${d.id}`, name: d.title, lat: d.lat, lng: d.lng,
+        emoji: d.topic === "outdoors" ? "🌳" : d.topic === "activity" ? "🧗" : "🔭", color: d.topic === "outdoors" ? "#16a34a" : "#0891b2",
         sub: [d.neighborhood ?? d.venue, d.date_start ? new Date(`${d.date_start}T12:00`).toLocaleDateString(undefined, { day: "numeric", month: "short" }) : null].filter(Boolean).join(" · "),
-        rating: 2 + (d.score ?? 0.5) * 2, group: "discover",
+        rating: 2 + (d.score ?? 0.5) * 2, group: d.topic === "outdoors" ? "outdoors" : "discover",
       });
     }
     return m;
@@ -128,20 +139,54 @@ export function PlanView({ spots, categories, aiOn, seed, onOpenSpot, toast }: {
       .slice(0, 14);
   }, [places, stops, radius, group]);
 
-  const ask = async (text: string) => {
+  /** With a plan on screen, a request refines it (keeps the conversation); otherwise it starts a new plan. */
+  const ask = async (text: string, fresh = false) => {
     if (!text.trim()) return;
-    setRequest(text);
     setBusy(true);
     try {
-      const p = await api.plan(text);
+      const refine = plan && !fresh;
+      const history = refine ? [...(plan.history ?? []), text] : [text];
+      const p = await api.plan(text, refine ? { plan, history: plan.history ?? [] } : undefined);
       if (p.stops.length < 2) toast("Found fewer than two places with a map position for that — try something broader.");
-      setPlan(p);
+      setPlan({ ...p, id: refine ? plan.id : undefined, history });
+      setRequest("");
     } catch (e) {
       toast((e as Error).message);
     } finally {
       setBusy(false);
     }
   };
+
+  const save = async () => {
+    if (!plan) return;
+    try {
+      const r = await api.savePlan({
+        id: plan.id, title: plan.title, summary: plan.summary, mode: plan.mode, history: plan.history ?? [],
+        stops: stops.map((s) => ({ ref: s.ref, time: s.time, reason: s.reason, name: s.place.name, lat: s.place.lat, lng: s.place.lng, emoji: s.place.emoji, color: s.place.color, sub: s.place.sub })),
+        route: routeData ? { coordinates: routeData.geometry.coordinates, distance: routeData.distance, duration: routeData.duration, legs: routeData.legs } : null,
+      });
+      const next = { ...plan, id: r.id };
+      setPlan(next);
+      setSavedAt(JSON.stringify(next));
+      setSaved(await api.plans());
+      toast("Plan saved · it goes to your phone with the next 📱 sync");
+    } catch (e) {
+      toast((e as Error).message);
+    }
+  };
+  const openSaved = (sp: SavedPlan) => {
+    const p: Plan = { id: sp.id, title: sp.title, summary: sp.summary ?? "", mode: sp.mode, history: sp.history, stops: sp.stops.map((x) => ({ ref: x.ref, time: x.time, reason: x.reason })) };
+    setPlan(p);
+    setSavedAt(JSON.stringify(p));
+    setShowSaved(false);
+  };
+  const removeSaved = async (sp: SavedPlan) => {
+    if (!confirm(`Delete the saved plan “${sp.title}”?`)) return;
+    await api.deletePlan(sp.id).catch((e) => toast((e as Error).message));
+    setSaved(await api.plans());
+    if (plan?.id === sp.id) setPlan({ ...plan, id: undefined });
+  };
+  const isSaved = Boolean(plan?.id) && savedAt === JSON.stringify(plan);
 
   const update = (fn: (s: PlanStop[]) => PlanStop[]) => setPlan((p) => p && { ...p, stops: fn(p.stops) });
   const move = (i: number, dir: -1 | 1) => update((s) => {
@@ -172,19 +217,42 @@ export function PlanView({ spots, categories, aiOn, seed, onOpenSpot, toast }: {
     <div className="flex min-h-0 flex-1 flex-col gap-4 pb-4">
       {/* Ask for a plan */}
       <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); ask(request); }}>
+        {plan && (
+          <button type="button" onClick={() => { setPlan(null); setRequest(""); }} title="Start a new plan" className="flex items-center gap-1.5 rounded-2xl border border-line bg-card px-3 text-sm font-medium text-muted hover:text-ink">
+            <RotateCcw size={15} /> <span className="hidden md:inline">New</span>
+          </button>
+        )}
         <div className="relative flex-1">
           <Sparkles size={17} className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-accent" />
           <input
             value={request}
             onChange={(e) => setRequest(e.target.value)}
             disabled={!aiOn}
-            placeholder={aiOn ? "Plan something… e.g. “date night in Glockenbach with art and drinks on Friday”" : "Add an API key in Settings to plan with AI"}
+            placeholder={!aiOn ? "Add an API key in Settings to plan with AI" : plan ? "Change this plan… e.g. “shorter”, “add a park walk”, “vegan dinner instead”, “start at 11”" : "Plan something… e.g. “date night in Glockenbach with art and drinks on Friday”"}
             className="w-full rounded-2xl border border-line bg-card py-3 pl-11 pr-4 text-[15px] outline-none focus:border-accent disabled:opacity-60"
           />
         </div>
         <button disabled={!aiOn || busy || !request.trim()} className="flex items-center gap-2 rounded-2xl bg-accent px-5 font-medium text-white hover:brightness-110 disabled:opacity-50">
-          {busy ? <Loader2 size={17} className="animate-spin" /> : <Send size={17} />} <span className="hidden sm:inline">Plan</span>
+          {busy ? <Loader2 size={17} className="animate-spin" /> : <Send size={17} />} <span className="hidden sm:inline">{plan ? "Change" : "Plan"}</span>
         </button>
+        <div className="relative">
+          <button type="button" onClick={() => setShowSaved(!showSaved)} title="Saved plans" className="flex h-full items-center gap-1.5 rounded-2xl border border-line bg-card px-3 text-sm font-medium text-muted hover:text-ink">
+            <FolderOpen size={15} /> <span className="hidden md:inline">Saved</span> {saved.length > 0 && <span className="text-xs">{saved.length}</span>}
+          </button>
+          {showSaved && (
+            <div className="animate-pop absolute right-0 top-full z-40 mt-1.5 w-80 rounded-xl border border-line bg-card p-1 shadow-xl">
+              {saved.length ? saved.map((sp) => (
+                <div key={sp.id} className="group flex items-center gap-2 rounded-lg px-2.5 py-2 hover:bg-line/50">
+                  <button type="button" onClick={() => openSaved(sp)} className="min-w-0 flex-1 text-left">
+                    <p className="truncate text-sm font-medium">{sp.title}</p>
+                    <p className="truncate text-xs text-muted">{sp.stops.length} stops{sp.route ? ` · ${fmtDist(sp.route.distance)}` : ""} · {new Date(sp.updated_at).toLocaleDateString(undefined, { day: "numeric", month: "short" })}</p>
+                  </button>
+                  <button type="button" onClick={() => removeSaved(sp)} className="rounded p-1 text-muted opacity-0 hover:text-red-500 group-hover:opacity-100" aria-label="Delete saved plan"><Trash2 size={14} /></button>
+                </div>
+              )) : <p className="px-3 py-2 text-sm text-muted">No saved plans yet. Make one and press Save.</p>}
+            </div>
+          )}
+        </div>
       </form>
       {!plan && (
         <div className="flex flex-wrap gap-1.5">
@@ -199,8 +267,25 @@ export function PlanView({ spots, categories, aiOn, seed, onOpenSpot, toast }: {
           {/* Stops + recommendations */}
           <div className="scrollbar-thin min-h-0 space-y-4 overflow-y-auto lg:max-h-[calc(100vh-13rem)]">
             <div>
-              <h2 className="font-display text-2xl font-semibold leading-tight">{plan.title}</h2>
+              <div className="flex items-start gap-2">
+                <h2 className="flex-1 font-display text-2xl font-semibold leading-tight">{plan.title}</h2>
+                <button
+                  onClick={save}
+                  disabled={isSaved || stops.length < 1}
+                  className={cx("flex shrink-0 items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-sm font-medium transition", isSaved ? "border-emerald-500/40 text-emerald-600" : "border-line bg-card hover:border-accent")}
+                  title="Save this plan (also syncs to your phone)"
+                >
+                  {isSaved ? <><Check size={14} /> Saved</> : <><Save size={14} /> {plan.id ? "Save changes" : "Save"}</>}
+                </button>
+              </div>
               <p className="mt-1 text-sm text-muted">{plan.summary}</p>
+              {(plan.history?.length ?? 0) > 0 && (
+                <div className="mt-2 flex flex-wrap gap-1">
+                  {plan.history!.map((h, i) => (
+                    <span key={i} className="max-w-full truncate rounded-full bg-line/60 px-2 py-0.5 text-[11px] text-ink/70" title={h}>{i === 0 ? "🗨" : "↳"} {h}</span>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -251,7 +336,7 @@ export function PlanView({ spots, categories, aiOn, seed, onOpenSpot, toast }: {
               </div>
               <input type="range" min={0.2} max={3} step={0.1} value={radius} onChange={(e) => setRadius(Number(e.target.value))} className="w-full accent-[var(--color-accent)]" aria-label="Radius" />
               <div className="flex flex-wrap gap-1">
-                {([["all", "All"], ["food", "🍽️ Food"], ["drinks", "🍸 Drinks"], ["do", "🗺️ Do"], ["shop", "🛍️ Shops"], ["discover", "🔭 Discover"]] as const).map(([g, label]) => (
+                {([["all", "All"], ["food", "🍽️ Food"], ["drinks", "🍸 Drinks"], ["outdoors", "🌳 Parks & walks"], ["do", "🗺️ Do"], ["shop", "🛍️ Shops"], ["discover", "🔭 Discover"]] as const).map(([g, label]) => (
                   <button key={g} onClick={() => setGroup(g)} className={cx("rounded-full border px-2.5 py-0.5 text-xs font-medium", group === g ? "border-ink bg-ink text-paper" : "border-line hover:border-accent")}>{label}</button>
                 ))}
               </div>

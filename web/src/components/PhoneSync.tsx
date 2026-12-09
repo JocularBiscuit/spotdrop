@@ -26,6 +26,9 @@ export function PhoneSync({ toast }: { toast: (msg: string) => void }) {
     }
   };
   const last = sn.last_published ? new Date(sn.last_published).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "never";
+  // How far behind the phone is, in words, so a stale phone is obvious without hovering.
+  const days = sn.last_published ? Math.floor((Date.now() - new Date(sn.last_published).getTime()) / 86400000) : null;
+  const age = days == null ? "never synced" : days === 0 ? "today" : days < 14 ? `${days} d ago` : `${Math.round(days / 7)} wk ago`;
   return (
     <Button
       variant="ghost"
@@ -36,6 +39,7 @@ export function PhoneSync({ toast }: { toast: (msg: string) => void }) {
       title={busy ? "Encrypting and uploading…" : `Sync to phone · last synced ${last}${sn.pending ? " · changes waiting" : " · up to date"}`}
     >
       {busy || sn.publishing ? <Loader2 size={18} className="animate-spin" /> : <Smartphone size={18} />}
+      <span className="hidden w-28 text-left text-xs font-medium lg:inline-block">{busy ? "Syncing…" : sn.pending ? `Phone · ${age}` : "Phone ✓"}</span>
       {sn.pending && !busy && <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-accent" />}
     </Button>
   );

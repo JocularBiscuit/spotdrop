@@ -11,12 +11,13 @@ import { LOCATED_TEMPLATES } from "../shared/vocab.ts";
 import { detachMisattachedImages, mergeFlaggedDuplicates, mergeSpots, refreshDuplicateFlag, splitImage, splitPlaceholderMerges } from "./dedupe.ts";
 import { getRules, learningStats, recordCorrection, setRules } from "./learn.ts";
 import { missingOfficial, officialQueueSize, queueOfficial } from "./official.ts";
-import { DISCOVER_IMAGES, discoverState, fillDiscoverImages, findPlaces, GENRES, getDiscover, libraryFieldsFor, listDiscover, listFound, markSaved, placeFinderState, refreshDiscover, setDiscoverStatus, TOPICS, type FindQuery } from "./discover.ts";
+import { DISCOVER_IMAGES, discoverState, fillDiscoverImages, findPlaces, GENRES, getDiscover, libraryFieldsFor, listDiscover, listFound, markSaved, placeFinderState, pruneDiscover, refreshDiscover, setDiscoverStatus, TOPICS, type FindQuery } from "./discover.ts";
 import { getAccounts, getPrefs, setAccounts, setPrefs, tasteProfile } from "./taste.ts";
 import { askLibrary } from "./ask.ts";
 import { execFile } from "node:child_process";
 import { INBOX, inboxStatus, startInbox } from "./inbox.ts";
 import { publishSnapshot, snapshotStatus } from "./snapshot.ts";
+import { deletePlan, listPlans, savePlan } from "./plans.ts";
 import { usageSummary } from "./usage.ts";
 import { makePlan, route } from "./plan.ts";
 import { organize, organizerLog, organizerStatus } from "./organize.ts";
@@ -24,13 +25,24 @@ import { geocode, reverseNeighborhood } from "./geocode.ts";
 import { backfillPhotoFocus, cleanupFiles, compressExistingImages, sha1, storeImage } from "./images.ts";
 import { detectOcrEngine } from "./ocr.ts";
 import { enqueue, resumeUnfinished } from "./pipeline.ts";
+import { backupDb } from "./backup.ts";
+import { icsEscape, icsFold, nextDay } from "./ics.ts";
+import { badRequest, checkRequest, cleanDate, cleanSpotFields, HttpError } from "./validate.ts";
 
 const app = express();
 app.disable("x-powered-by");
-app.use(express.json({ limit: "2mb" }));
 
 // Optional password for when the container runs somewhere other than your own Mac.
 const PASSWORD = process.env.SPOTDROP_PASSWORD;
+
+// Local mode: only answer to loopback host names (DNS rebinding) and refuse writes that come from another origin (a web page
+// poking at localhost). Plain curl has no Origin header and keeps working. 5173 = the Vite dev server in front of this one.
+app.use((req, res, next) => {
+  const why = checkRequest({ host: req.headers.host, origin: req.headers.origin, method: req.method }, { port: PORT, bindHost: HOST, extraPorts: [5173], remote: Boolean(PASSWORD) });
+  if (why) return void res.status(403).json({ error: why });
+  next();
+});
+app.use(express.json({ limit: "2mb" }));
 if (PASSWORD) {
   app.use((req, res, next) => {
     const [, b64] = (req.headers.authorization ?? "").split(" ");
@@ -87,7 +99,8 @@ app.put("/api/settings", wrap((req, res) => {
 // ---- spots ---------------------------------------------------------------
 
 app.get("/api/spots", (_req, res) => {
-  res.json(listSpots());
+  // ocr_lines (per-line boxes) is big and only used server-side; the list keeps ocr_text for search.
+  res.json(listSpots().map((s) => ({ ...s, images: s.images.map(({ ocr_lines, ...img }) => img) })));
 });
 
 app.get("/api/spots/:id", (req, res) => {
@@ -99,14 +112,21 @@ app.get("/api/spots/:id", (req, res) => {
 /** Drop one or many screenshots → one new spot per screenshot, processed in the background. */
 /** Store one screenshot as a new item (null if the exact file is already in the library). Shared by uploads and the iCloud inbox. */
 async function importImage(buf: Buffer, name: string, mime: string, modifiedMs: number | undefined, collection: string | null = null): Promise<string | null> {
-  if (imageExists(sha1(buf))) return null;
-  const stored = await storeImage(buf, name, mime);
-  const ts = Number(modifiedMs);
-  const capturedAt = Number.isFinite(ts) && ts > 946684800000 && ts <= Date.now() + 86400000 ? new Date(ts).toISOString() : now();
-  const spotId = createSpot({ name: "", category: "misc", kind: "other", captured_at: capturedAt, collections: collection ? [collection] : [] });
-  insertImage({ ...stored, spot_id: spotId, ocr_text: null, ocr_lines: null });
-  return spotId;
+  const hash = sha1(buf);
+  if (imageExists(hash) || importing.has(hash)) return null;
+  importing.add(hash); // the same file arriving twice at once (upload + inbox scan) must make one item
+  try {
+    const stored = await storeImage(buf, name, mime);
+    const ts = Number(modifiedMs);
+    const capturedAt = Number.isFinite(ts) && ts > 946684800000 && ts <= Date.now() + 86400000 ? new Date(ts).toISOString() : now();
+    const spotId = createSpot({ name: "", category: "misc", kind: "other", captured_at: capturedAt, collections: collection ? [collection] : [] });
+    insertImage({ ...stored, spot_id: spotId, ocr_text: null, ocr_lines: null });
+    return spotId;
+  } finally {
+    importing.delete(hash);
+  }
 }
+const importing = new Set<string>();
 
 app.post("/api/upload", upload.array("files"), wrap(async (req, res) => {
   const files = (req.files as Express.Multer.File[]) ?? [];
@@ -225,6 +245,8 @@ app.post("/api/spots/:id/analyze", (req, res) => {
 
 app.post("/api/spots/:id/merge", wrap((req, res) => {
   const into = String(req.body?.into ?? "");
+  if (!into || into === param(req, "id")) throw badRequest("Pick a different item to merge into");
+  if (!getSpot(param(req, "id")) || !getSpot(into)) throw new HttpError(404, "not found");
   mergeSpots(param(req, "id"), into);
   res.json(getSpot(into));
 }));
@@ -335,15 +357,16 @@ app.post("/api/bulk", wrap(async (req, res) => {
 /** iCalendar feed of every dated item — subscribe in Apple Calendar (File → New Calendar Subscription). */
 app.get("/api/calendar.ics", (req, res) => {
   const only = typeof req.query.id === "string" ? req.query.id : null;
-  const esc = (t: unknown) => String(t ?? "").replace(/\\/g, "\\\\").replace(/\n/g, "\\n").replace(/([,;])/g, "\\$1");
+  const esc = icsEscape;
   const day = (d: string) => d.replace(/-/g, "");
-  const nextDay = (d: string) => { const x = new Date(`${d}T00:00:00Z`); x.setUTCDate(x.getUTCDate() + 1); return x.toISOString().slice(0, 10); };
   const cats = new Map(listCategories().map((c) => [c.id, c]));
   const events = listSpots()
-    .filter((s) => s.date_start && (!only || s.id === only))
+    .filter((s) => cleanDate(s.date_start) && (!only || s.id === only))
     .map((s) => {
-      const start = String(s.date_start);
-      const end = nextDay(String(s.date_end || s.date_start));
+      const start = cleanDate(s.date_start)!;
+      // A missing, broken or backwards end date makes it a one-day event.
+      const last = cleanDate(s.date_end);
+      const end = nextDay(last && last >= start ? last : start)!;
       const where = [s.address, s.neighborhood, s.city].filter(Boolean).join(", ");
       const desc = [s.event_time && `Time: ${s.event_time}`, s.description, s.website, `Saved in Spotdrop (${cats.get(String(s.category))?.name ?? ""})`].filter(Boolean).join("\n");
       return [
@@ -356,7 +379,7 @@ app.get("/api/calendar.ics", (req, res) => {
         where && `LOCATION:${esc(where)}`,
         `DESCRIPTION:${esc(desc)}`,
         "END:VEVENT",
-      ].filter(Boolean).join("\r\n");
+      ].filter(Boolean).map((l) => icsFold(String(l))).join("\r\n");
     });
   res.setHeader("Content-Type", "text/calendar; charset=utf-8");
   if (only) res.setHeader("Content-Disposition", `attachment; filename="spotdrop-event.ics"`);
@@ -377,7 +400,7 @@ app.get("/api/discover", (_req, res) => {
 });
 
 app.post("/api/discover/refresh", wrap((req, res) => {
-  res.json(refreshDiscover(req.body?.only === "techno" ? "techno" : undefined));
+  res.json(refreshDiscover(typeof req.body?.only === "string" ? req.body.only.slice(0, 200) : undefined));
 }));
 
 /** "Find new places": search the web with library-style filters for places not saved yet. */
@@ -427,8 +450,17 @@ app.post("/api/discover/:id/save", wrap(async (req, res) => {
 app.post("/api/plan", wrap(async (req, res) => {
   const request = String(req.body?.request ?? "").trim().slice(0, 500);
   if (!request) return void res.status(400).json({ error: "Describe what you want to do" });
-  res.json(await makePlan(request));
+  // A follow-up refines the current plan instead of starting over.
+  const prev = req.body?.previous;
+  const previous = prev && prev.plan && Array.isArray(prev.plan.stops)
+    ? { plan: prev.plan, history: Array.isArray(prev.history) ? prev.history.map(String).slice(-10) : [] }
+    : undefined;
+  res.json(await makePlan(request, previous));
 }));
+
+app.get("/api/plans", (_req, res) => res.json(listPlans()));
+app.post("/api/plans", wrap((req, res) => { res.json(savePlan(req.body ?? {})); }));
+app.delete("/api/plans/:id", (req, res) => { deletePlan(param(req, "id")); res.json({ ok: true }); });
 
 /** { mode: "foot" | "bike", points: [[lng, lat], …] } → route geometry, distance, per-leg times. */
 app.post("/api/route", wrap(async (req, res) => {
@@ -540,7 +572,7 @@ const KIND_FOR_TEMPLATE = (template: string, current: unknown) =>
 
 /** Keep category / kind / collections consistent and valid. */
 function normalizeFields(fields: Record<string, unknown>, before: Record<string, unknown> | null): Record<string, unknown> {
-  const out = { ...fields };
+  const out = cleanSpotFields(fields);
   if ("category" in out) {
     const cat = getCategory(String(out.category));
     if (!cat) delete out.category;
@@ -584,15 +616,19 @@ async function backfillNeighborhoods() {
     const k = `${r.lat.toFixed(5)},${r.lng.toFixed(5)}`;
     shared.set(k, (shared.get(k) ?? 0) + 1);
   }
+  // Remember which items were already looked up, so a place with no known neighborhood is not re-queried on every start.
+  const tried = new Set<string>(JSON.parse(getMeta("neighborhood_tried") ?? "[]"));
   let n = 0;
   for (const r of rows) {
-    if ((shared.get(`${r.lat.toFixed(5)},${r.lng.toFixed(5)}`) ?? 0) > 1) continue;
+    if (tried.has(r.id) || (shared.get(`${r.lat.toFixed(5)},${r.lng.toFixed(5)}`) ?? 0) > 1) continue;
     const hit = await reverseNeighborhood(r.lat, r.lng);
+    if (hit) tried.add(r.id); // null = network trouble: try again next start
     if (hit?.neighborhood) {
       db.prepare("UPDATE spots SET neighborhood = ? WHERE id = ? AND (neighborhood IS NULL OR neighborhood = '')").run(hit.neighborhood, r.id);
       n++;
     }
   }
+  setMeta("neighborhood_tried", JSON.stringify([...tried]));
   if (rows.length) console.log(`[geo] added neighborhoods to ${n}/${rows.length} items`);
 }
 
@@ -603,10 +639,17 @@ if (fs.existsSync(WEB_DIST)) {
   app.get(/^\/(?!api|media).*/, (_req, res) => res.sendFile(path.join(WEB_DIST, "index.html")));
 }
 
-app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
-  console.error(err);
-  res.status(500).json({ error: err.message });
+app.use((err: Error & { status?: number; statusCode?: number }, _req: Request, res: Response, _next: NextFunction) => {
+  // HttpError and body-parser errors (malformed JSON, too large) carry a 4xx status; anything else is a real server error.
+  const code = err.status ?? err.statusCode;
+  const status = typeof code === "number" && code >= 400 && code < 600 ? code : 500;
+  if (status >= 500) console.error(err);
+  res.status(status).json({ error: status === 400 && "body" in err ? "Invalid JSON body" : err.message });
 });
+
+// A stray rejected promise or exception in a background job must not take the whole server down.
+process.on("unhandledRejection", (reason) => console.error("[unhandledRejection]", reason));
+process.on("uncaughtException", (err) => console.error("[uncaughtException]", err));
 
 // Express 5 passes listen errors to this callback instead of throwing.
 app.listen(PORT, HOST, async (err?: Error) => {
@@ -617,9 +660,13 @@ app.listen(PORT, HOST, async (err?: Error) => {
       : `\n  Could not start the server: ${err.message}\n`);
     process.exit(1);
   }
+  try {
   const engine = await detectOcrEngine();
   console.log(`\n  🍜 Spotdrop running at http://${HOST === "0.0.0.0" ? "localhost" : HOST}:${PORT}`);
   console.log(`     OCR: ${engine} · AI: ${apiKey() ? getSettings().model : "off (no API key)"}\n`);
+  // Safety copy before the one-time repairs below touch the data; otherwise at most one every 6 hours so restarts don't rotate the good ones out.
+  const repairsPending = !getMeta("review_reset_v1") || !getMeta("split_placeholder_v1") || !getMeta("detach_misattached_v1");
+  backupDb({ minAgeMs: repairsPending ? 0 : 6 * 3600_000 });
   resumeUnfinished();
   // One-time cleanups for libraries from older versions.
   if (!getMeta("review_reset_v1")) {
@@ -642,7 +689,11 @@ app.listen(PORT, HOST, async (err?: Error) => {
   mergeFlaggedDuplicates();
   compressExistingImages(db).catch((e) => console.warn("[images]", e.message));
   startInbox((buf, name, mime, mtime) => importImage(buf, name, mime, mtime), (ids) => ids.forEach((id) => enqueue(id)));
+  try { pruneDiscover(); } catch (e) { console.warn("[discover]", (e as Error).message); }
   setTimeout(() => fillDiscoverImages().catch(() => {}), 20_000);
   setTimeout(() => backfillPhotoFocus().catch((e) => console.warn("[images]", e.message)), 3_000);
   backfillNeighborhoods().catch((e) => console.warn("[geo]", e.message));
+  } catch (e) {
+    console.error("[startup]", e);
+  }
 });

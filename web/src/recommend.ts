@@ -2,7 +2,11 @@
 import type { Category, Spot } from "./api.ts";
 import { isHome } from "./filters.ts";
 
-const day = () => new Date().toISOString().slice(0, 10);
+import { localDay } from "../../shared/dates.ts";
+
+const day = () => localDay(new Date());
+/** An event whose last day is over. Past events never get recommended. */
+export const isOver = (s: Pick<Spot, "date_start" | "date_end">) => Boolean(s.date_start) && (s.date_end ?? s.date_start)! < day();
 
 /** Stable "random" per item and day, so picks rotate daily but don't jump around on every refresh. */
 function dailyNoise(id: string) {
@@ -44,7 +48,8 @@ const rank = (s: Spot) => (s.specialness ?? 2) * 2 + (s.visited ? -3 : 0) + dail
 export function recommendations(spots: Spot[], categories: Category[]) {
   const tpl = new Map(categories.map((c) => [c.id, c.template]));
   const today = day();
-  const ready = spots.filter((s) => s.status === "ready");
+  const all = spots.filter((s) => s.status === "ready");
+  const ready = all.filter((s) => !isOver(s));
   const homeFood = ready.filter((s) => tpl.get(s.category) === "food" && s.kind !== "food" && isHome(s));
   const moment = currentMoment();
 
@@ -52,7 +57,7 @@ export function recommendations(spots: Spot[], categories: Category[]) {
 
   const inWeek = new Date();
   inWeek.setDate(inWeek.getDate() + 7);
-  const weekEnd = inWeek.toISOString().slice(0, 10);
+  const weekEnd = localDay(inWeek);
   const thisWeek = ready
     .filter((s) => s.date_start && (s.date_end ?? s.date_start) >= today && s.date_start <= weekEnd)
     .sort((a, b) => a.date_start!.localeCompare(b.date_start!));
@@ -62,7 +67,7 @@ export function recommendations(spots: Spot[], categories: Category[]) {
     .slice(0, 6);
 
   const mustGo = ready
-    .filter((s) => ["food", "place"].includes(tpl.get(s.category) ?? "") && isHome(s) && !s.visited && (s.specialness ?? 0) >= 4 && !rightNow.includes(s))
+    .filter((s) => ["food", "place"].includes(tpl.get(s.category) ?? "") && isHome(s) && !s.visited && (s.specialness ?? 0) >= 4 && !rightNow.includes(s) && (s.category !== "events" || Boolean(s.date_start)))
     .sort((a, b) => rank(b) - rank(a))
     .slice(0, 4);
 
@@ -75,7 +80,7 @@ export function recommendations(spots: Spot[], categories: Category[]) {
     .sort((a, b) => dailyNoise(b.id) - dailyNoise(a.id))
     .slice(0, 4);
 
-  const recent = [...ready].sort((a, b) => b.created_at.localeCompare(a.created_at)).slice(0, 4);
+  const recent = [...all].sort((a, b) => b.created_at.localeCompare(a.created_at)).slice(0, 4);
 
   return { moment, rightNow, thisWeek, later, mustGo, rediscover, recent };
 }

@@ -22,8 +22,12 @@ export function formatDateRange(s: Pick<Spot, "date_start" | "date_end" | "event
   if (!s.date_start) return "";
   const fmt = (v: string, withYear: boolean) =>
     new Date(`${v}T12:00:00`).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short", ...(withYear ? { year: "numeric" } : {}) });
-  const thisYear = s.date_start.startsWith(String(new Date().getFullYear()));
-  const range = s.date_end && s.date_end !== s.date_start ? `${fmt(s.date_start, false)} – ${fmt(s.date_end, !thisYear)}` : fmt(s.date_start, !thisYear);
+  // Show the year wherever it isn't the current one, so "18 Sept – 29 Aug" can't read as reversed.
+  const year = String(new Date().getFullYear());
+  const other = (v: string) => !v.startsWith(year);
+  const range = s.date_end && s.date_end !== s.date_start
+    ? `${fmt(s.date_start, other(s.date_start) && !s.date_end.startsWith(s.date_start.slice(0, 4)))} – ${fmt(s.date_end, other(s.date_end))}`
+    : fmt(s.date_start, other(s.date_start));
   return s.event_time ? `${range} · ${s.event_time}` : range;
 }
 

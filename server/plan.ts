@@ -4,6 +4,11 @@ import Anthropic from "@anthropic-ai/sdk";
 import { recordUsage } from "./usage.ts";
 import { apiKey, getSettings } from "./config.ts";
 import { db, listCategories, listSpots } from "./db.ts";
+import { isApprox } from "../shared/geo.ts";
+
+// Munich, the only home city with a known centre so far (same as web/src/filters.ts).
+const HOME_CENTRE: [number, number] = [11.5755, 48.1372];
+import { priceLabel } from "./validate.ts";
 
 export interface Candidate {
   ref: string; // "spot:<id>" or "discover:<id>"
@@ -16,7 +21,8 @@ export function planCandidates(): Candidate[] {
   const cats = new Map(listCategories().map((c) => [c.id, c.name]));
   const out: Candidate[] = [];
   for (const s of listSpots()) {
-    if (s.status !== "ready" || s.lat == null || s.lng == null) continue;
+    // City-centre pins (no address) would put a stop in the wrong place.
+    if (s.status !== "ready" || s.lat == null || s.lng == null || isApprox(s as unknown as { lat: number; lng: number; address: string | null }, HOME_CENTRE)) continue;
     const facts = [
       cats.get(String(s.category)),
       s.neighborhood ?? s.city,
@@ -24,7 +30,7 @@ export function planCandidates(): Candidate[] {
       (s.meals as string[]).join("/"),
       (s.drinks as string[]).slice(0, 2).join("/"),
       s.activity_type,
-      s.price != null ? "$".repeat(Number(s.price)) || "free" : "",
+      priceLabel(s.price),
       s.specialness ? `${s.specialness}/5` : "",
       s.date_start ? `on ${s.date_start}${s.date_end ? `–${s.date_end}` : ""}${s.event_time ? ` ${s.event_time}` : ""}` : "",
       s.visited ? "been there" : "",
@@ -36,7 +42,8 @@ export function planCandidates(): Candidate[] {
   const finds = db.prepare(`SELECT * FROM discover WHERE status NOT IN ('hidden','disliked','saved') AND lat IS NOT NULL
                             AND (COALESCE(date_end, date_start) IS NULL OR COALESCE(date_end, date_start) >= ?)`).all(today) as Record<string, unknown>[];
   for (const d of finds) {
-    const facts = [`Discover: ${d.topic}`, d.neighborhood ?? d.venue, d.date_start ? `on ${d.date_start}${d.event_time ? ` ${d.event_time}` : ""}` : "", d.price].filter(Boolean).join(" · ");
+    const topic = d.topic === "outdoors" ? "park / walking route" : d.topic === "activity" ? "activity" : d.topic === "music" ? "party / club night" : String(d.topic).replace("_", " ");
+    const facts = [`Discover: ${topic}`, d.neighborhood ?? d.venue, d.description ? String(d.description).slice(0, 90) : "", d.date_start ? `on ${d.date_start}${d.event_time ? ` ${d.event_time}` : ""}` : "", d.price].filter(Boolean).join(" · ");
     out.push({ ref: `discover:${d.id}`, name: String(d.title), line: `${d.title} — ${facts}` });
   }
   return out;
@@ -72,6 +79,22 @@ const TOOL: Anthropic.Beta.BetaTool = {
   } as Anthropic.Beta.BetaTool.InputSchema,
 };
 
+/** The follow-up message: what was asked before, the current plan (as candidate numbers) and the change. */
+function refineText(when: string, request: string, prev: PlanContext, cands: Candidate[]): string {
+  const index = new Map(cands.map((c, i) => [c.ref, i]));
+  const stops = prev.plan.stops.map((s, n) => {
+    const i = index.get(s.ref);
+    return `${n + 1}. ${i != null ? `#${i} ${cands[i].name}` : "(no longer available)"}${s.time ? ` at ${s.time}` : ""} — ${s.reason}`;
+  });
+  return [
+    `Now: ${when}.`,
+    prev.history.length ? `Earlier requests in this conversation:\n${prev.history.map((h) => `- ${h}`).join("\n")}` : "",
+    `Current plan "${prev.plan.title}" (${prev.plan.mode === "bike" ? "by bike" : "on foot"}):\n${stops.join("\n")}`,
+    `Change it as follows: ${request}`,
+    "Keep what the user didn't ask to change. Return the complete updated plan with submit_plan (item = number from the candidate list).",
+  ].filter(Boolean).join("\n\n");
+}
+
 export interface Plan {
   title: string;
   summary: string;
@@ -79,7 +102,10 @@ export interface Plan {
   stops: { ref: string; time: string | null; reason: string }[];
 }
 
-export async function makePlan(request: string): Promise<Plan> {
+/** Refining an existing plan: the plan so far and the earlier requests of this conversation. */
+export interface PlanContext { plan: Plan; history: string[] }
+
+export async function makePlan(request: string, previous?: PlanContext): Promise<Plan> {
   if (!apiKey()) throw new Error("Add an Anthropic API key in Settings to plan.");
   const settings = getSettings();
   const cands = planCandidates();
@@ -91,12 +117,12 @@ export async function makePlan(request: string): Promise<Plan> {
     max_tokens: 4000,
     system: [{
       type: "text",
-      text: `You plan outings in ${settings.homeCity} using ONLY the user's own saved places and their Discover finds listed below. Build a realistic, enjoyable sequence: sensible order and geography, fitting times of day, respect dates of events (only include a dated event if it's on the requested day), prefer highly rated places they haven't been to. Call submit_plan.\n\nCandidates:\n${cands.map((c, i) => `${i}. ${c.line}`).join("\n")}`,
+      text: `You plan outings in ${settings.homeCity} using ONLY the user's own saved places and their Discover finds listed below. Build a realistic, enjoyable sequence: sensible order and geography, fitting times of day, respect dates of events (only include a dated event if it's on the requested day), prefer highly rated places they haven't been to. Parks, gardens and walking routes are great connectors: for daytime, relaxed, "nice day", date or weekend requests, include a park or a walk between food/café stops when one is nearby (a walking route counts as a stop; mention its length/time in the reason). For activity requests, use the activities (bouldering, sauna, workshops…). Call submit_plan.\n\nCandidates:\n${cands.map((c, i) => `${i}. ${c.line}`).join("\n")}`,
       cache_control: { type: "ephemeral" },
     }],
     tools: [TOOL],
     tool_choice: { type: "auto" },
-    messages: [{ role: "user", content: `Now: ${when}.\nRequest: ${request}` }],
+    messages: [{ role: "user", content: previous ? refineText(when, request, previous, cands) : `Now: ${when}.\nRequest: ${request}` }],
     output_config: { effort: "medium" },
     betas: ["server-side-fallback-2026-07-01"],
     fallbacks: "default",

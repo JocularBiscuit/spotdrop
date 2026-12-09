@@ -163,14 +163,14 @@ function toIso(day: number, month: number, year: number | null, anchor: Date): s
 
 /** Finds the first date (or date range) in the text, e.g. "12.10.", "12.–14. Oktober", "Oct 12", "Sat, 12 October 2026". */
 export function findDates(text: string, anchor: Date): { start: string; end: string | null; time: string | null } | null {
-  const found: { start: string; end: string | null; idx: number }[] = [];
+  const found: { start: string; end: string | null; idx: number; len: number }[] = [];
   let m: RegExpExecArray | null;
   // 12.–14.10.(2026)  /  12.10.(2026)  /  12.10.26
   const numeric = /(?<!\d)(\d{1,2})\.(?:\s?[–-]\s?(\d{1,2})\.)?\s?(\d{1,2})\.(\d{2,4})?(?!\d)/g;
   while ((m = numeric.exec(text))) {
     const start = toIso(+m[1], +m[3], m[4] ? +m[4] : null, anchor);
     const end = m[2] ? toIso(+m[2], +m[3], m[4] ? +m[4] : null, anchor) : null;
-    if (start) found.push({ start, end, idx: m.index });
+    if (start) found.push({ start, end, idx: m.index, len: m[0].length });
   }
   // 12.(–14.) Oktober (2026)  /  12 October  /  12th of Oct
   const dayMonth = new RegExp(`(?<!\\d)(\\d{1,2})(?:\\.|st|nd|rd|th)?(?:\\s?[–-]\\s?(\\d{1,2})\\.?)?\\s+(?:of\\s+)?(${MONTH_RE})\\.?(?:\\s+(\\d{4}))?`, "giu");
@@ -178,7 +178,7 @@ export function findDates(text: string, anchor: Date): { start: string; end: str
     const month = MONTHS[m[3].toLowerCase()];
     const start = toIso(+m[1], month, m[4] ? +m[4] : null, anchor);
     const end = m[2] ? toIso(+m[2], month, m[4] ? +m[4] : null, anchor) : null;
-    if (start) found.push({ start, end, idx: m.index });
+    if (start) found.push({ start, end, idx: m.index, len: m[0].length });
   }
   // October 12(–14)(, 2026)
   const monthDay = new RegExp(`(${MONTH_RE})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:\\s?[–-]\\s?(\\d{1,2}))?(?:,?\\s+(\\d{4}))?(?!\\d)`, "giu");
@@ -186,14 +186,20 @@ export function findDates(text: string, anchor: Date): { start: string; end: str
     const month = MONTHS[m[1].toLowerCase()];
     const start = toIso(+m[2], month, m[4] ? +m[4] : null, anchor);
     const end = m[3] ? toIso(+m[3], month, m[4] ? +m[4] : null, anchor) : null;
-    if (start) found.push({ start, end, idx: m.index });
+    if (start) found.push({ start, end, idx: m.index, len: m[0].length });
   }
   if (!found.length) return null;
   found.sort((a, b) => a.idx - b.idx);
   const first = found[0];
-  const time = text.match(/(?<!\d)([01]?\d|2[0-3])[:.]([0-5]\d)\s?(?:[–-]\s?([01]?\d|2[0-3])[:.]([0-5]\d))?\s?(uhr|h|am|pm)?/i);
+  // Blank the date text before looking for a time: "12.12. 19:00" must not read "12.12" as a clock. Numeric dates always
+  // (they look like times); of the "12 October" styles only the chosen one, since "October 11–18" can also overlap an hour range.
+  const numericDate = /^\d{1,2}\.(?:\s?[–-]\s?\d{1,2}\.)?\s?\d{1,2}\./;
+  const spans = found.filter((f) => f === first || numericDate.test(text.slice(f.idx, f.idx + f.len))).map((f) => [f.idx, f.idx + f.len]);
+  let rest = text;
+  for (const [a, b] of spans) rest = rest.slice(0, a) + " ".repeat(b - a) + rest.slice(b);
+  const time = rest.match(/(?<!\d)([01]?\d|2[0-3])[:.]([0-5]\d)\s?(?:[–-]\s?([01]?\d|2[0-3])[:.]([0-5]\d))?\s?(uhr|h|am|pm)?/i);
   // Ignore lone status-bar clocks like "21:46" (no "Uhr", no range) — they say nothing about the event.
-  const eventTime = time && (time[3] || time[5]) ? time[0].trim() : (text.match(/(?<!\d)\d{1,2}\s?(?:[–-]\s?\d{1,2}\s?)?uhr\b/i)?.[0] ?? null);
+  const eventTime = time && (time[3] || time[5]) ? time[0].trim().replace(/\s?uhr$/i, "") : (rest.match(/(?<!\d)\d{1,2}\s?(?:[–-]\s?\d{1,2}\s?)?uhr\b/i)?.[0] ?? null);
   return { start: first.start, end: first.end && first.end > first.start ? first.end : null, time: eventTime };
 }
 

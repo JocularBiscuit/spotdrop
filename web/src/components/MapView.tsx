@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { GeoJSONSource, LngLatBounds, Map as MLMap, NavigationControl, Popup, setWorkerUrl } from "maplibre-gl";
+import { GeoJSONSource, LngLatBounds, Map as MLMap, NavigationControl, setWorkerUrl } from "maplibre-gl";
 import { autoBadges, badgeId, ensureBadgeIds } from "../mapBadges.ts";
+import { isApprox } from "../../../shared/geo.ts";
 import "maplibre-gl/dist/maplibre-gl.css";
 import { Crosshair, Home } from "lucide-react";
 import { type Category, type Spot } from "../api.ts";
@@ -89,7 +90,6 @@ function focusBounds(spots: Spot[], home: [number, number]) {
   return b;
 }
 
-const esc = (s: unknown) => String(s ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 interface Props {
   spots: Spot[];
@@ -127,7 +127,15 @@ export function MapView({ spots, categories, homeCenter, homeLabel = "Munich", f
   const home = homeCenter ?? MUNICH;
 
   const byId = useMemo(() => new Map(categories.map((c) => [c.id, c])), [categories]);
-  const located = useMemo(() => spots.filter((s) => s.lat != null && s.lng != null), [spots]);
+  // Past events are hidden unless "incl. past" is on.
+  const [showPast, setShowPast] = useState(false);
+  const today = new Date().toISOString().slice(0, 10);
+  const pastCount = useMemo(() => spots.filter((s) => s.lat != null && s.date_start && (s.date_end ?? s.date_start) < today).length, [spots, today]);
+  const located = useMemo(
+    // Places that only have a city-level position would all pile up on the city centre, so they stay off the map.
+    () => spots.filter((s) => s.lat != null && s.lng != null && !isApprox(s, home) && (showPast || !s.date_start || (s.date_end ?? s.date_start) >= today)),
+    [spots, showPast, today],
+  );
   const geojson = useMemo(
     () => ({
       type: "FeatureCollection" as const,
@@ -229,15 +237,8 @@ export function MapView({ spots, categories, homeCenter, homeLabel = "Munich", f
       m.on("click", "points", (e) => {
         const f = e.features?.[0];
         if (!f) return;
-        const p = f.properties as Record<string, string>;
-        const node = document.createElement("button");
-        node.className = "spot-popup";
-        node.innerHTML = `<span class="spot-popup-emoji">${esc(p.emoji)}</span><span><b>${esc(p.name)}</b><small>${esc(p.sub)}</small></span>`;
-        node.onclick = () => onOpenRef.current(p.id);
-        new Popup({ closeButton: false, offset: 12, maxWidth: "260px" })
-          .setLngLat((f.geometry as GeoJSON.Point).coordinates as [number, number])
-          .setDOMContent(node)
-          .addTo(m);
+        // Clicking a badge or its name opens the details panel right away.
+        onOpenRef.current((f.properties as Record<string, string>).id);
       });
       for (const layer of ["clusters", "points"]) {
         m.on("mouseenter", layer, () => (m.getCanvas().style.cursor = "pointer"));
@@ -271,7 +272,7 @@ export function MapView({ spots, categories, homeCenter, homeLabel = "Munich", f
   }, [resultKey, ready]);
 
   const mappable = new Set(categories.filter((c) => c.template === "food" || c.template === "place").map((c) => c.id));
-  const missing = spots.filter((s) => mappable.has(s.category) && s.kind !== "food" && (s.lat == null || s.lng == null)).length;
+  const missing = spots.filter((s) => mappable.has(s.category) && s.kind !== "food" && (s.lat == null || s.lng == null || isApprox(s, home))).length;
 
   return (
     <div className="relative h-full overflow-hidden rounded-2xl border border-line">
@@ -293,6 +294,13 @@ export function MapView({ spots, categories, homeCenter, homeLabel = "Munich", f
             <Crosshair size={13} /> Fit spots
           </button>
         )}
+        {pastCount > 0 && (
+          <div className="flex rounded-full bg-card/95 p-0.5 text-xs font-medium shadow backdrop-blur">
+            {([[false, "Current & upcoming"], [true, `All incl. past (${pastCount})`]] as const).map(([v, label]) => (
+              <button key={label} onClick={() => setShowPast(v)} className={`rounded-full px-2.5 py-1 ${showPast === v ? "bg-ink text-paper" : "text-muted hover:text-ink"}`}>{label}</button>
+            ))}
+          </div>
+        )}
       </div>
       <div className="absolute bottom-9 right-3 z-10 flex rounded-full bg-card/95 p-0.5 text-xs shadow backdrop-blur">
         {(["detailed", "light", "night"] as const).map((st) => (
@@ -307,7 +315,7 @@ export function MapView({ spots, categories, homeCenter, homeLabel = "Munich", f
       </div>
       <div className="pointer-events-none absolute bottom-3 left-3 z-10 flex gap-2 text-xs">
         <span className="rounded-full bg-card/90 px-3 py-1.5 font-medium shadow backdrop-blur">{located.length} on the map</span>
-        {missing > 0 && <span className="rounded-full bg-card/90 px-3 py-1.5 text-muted shadow backdrop-blur">{missing} without location</span>}
+        {missing > 0 && <span className="rounded-full bg-card/90 px-3 py-1.5 text-muted shadow backdrop-blur">{missing} without an address (not shown)</span>}
       </div>
     </div>
   );

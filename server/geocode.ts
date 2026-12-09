@@ -11,7 +11,7 @@ async function nominatim(q: string): Promise<Hit | null> {
   last = Date.now();
   const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&addressdetails=1&q=${encodeURIComponent(q)}`;
   // Local names for districts ("Altstadt", not "Old Town"); city names stay as the AI wrote them.
-  const res = await fetch(url, { headers: { "User-Agent": "Spotdrop/1.0 (self-hosted personal app)", "Accept-Language": "de,en" } });
+  const res = await fetch(url, { headers: { "User-Agent": "Spotdrop/1.0 (self-hosted personal app)", "Accept-Language": "de,en" }, signal: AbortSignal.timeout(8000) });
   if (!res.ok) return null;
   const hits = (await res.json()) as { lat: string; lon: string; addresstype?: string; address?: Record<string, string> }[];
   const h = hits[0];
@@ -66,7 +66,7 @@ export function reverseNeighborhood(lat: number, lng: number): Promise<{ neighbo
     last = Date.now();
     try {
       const res = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=16&lat=${lat}&lon=${lng}`, {
-        headers: { "User-Agent": "Spotdrop/1.0 (self-hosted personal app)", "Accept-Language": "de,en" },
+        headers: { "User-Agent": "Spotdrop/1.0 (self-hosted personal app)", "Accept-Language": "de,en" }, signal: AbortSignal.timeout(8000),
       });
       if (!res.ok) return null;
       const a = ((await res.json()) as { address?: Record<string, string> }).address ?? {};

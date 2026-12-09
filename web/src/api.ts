@@ -179,7 +179,19 @@ export interface DiscoverData {
 }
 
 export interface PlanStop { ref: string; time: string | null; reason: string }
-export interface Plan { title: string; summary: string; mode: "foot" | "bike"; stops: PlanStop[] }
+export interface Plan {
+  title: string; summary: string; mode: "foot" | "bike"; stops: PlanStop[];
+  /** Set once saved. */
+  id?: string;
+  /** The requests that shaped this plan (first one + refinements). */
+  history?: string[];
+}
+export interface SavedPlan {
+  id: string; created_at: string; updated_at: string; title: string; summary: string | null; mode: "foot" | "bike";
+  stops: (PlanStop & { name: string; lat: number; lng: number; emoji: string; color: string; sub: string })[];
+  route: { coordinates: [number, number][]; distance: number; duration: number; legs: { distance: number; duration: number }[] } | null;
+  history: string[];
+}
 export interface RouteResult { geometry: GeoJSON.LineString; distance: number; duration: number; legs: { distance: number; duration: number }[] }
 
 export interface UsageSummary {
@@ -257,7 +269,10 @@ export const api = {
   discoverSettings: (b: { prefs?: string; accounts?: string[] }) => req<{ prefs: string; accounts: string[] }>("/api/discover/settings", json("PUT", b)),
   discoverStatus: (id: string, status: DiscoverItem["status"]) => req<{ ok: true }>(`/api/discover/${id}`, json("PATCH", { status })),
   saveDiscover: (id: string) => req<Spot>(`/api/discover/${id}/save`, { method: "POST" }),
-  plan: (request: string) => req<Plan>("/api/plan", json("POST", { request })),
+  plan: (request: string, previous?: { plan: Plan; history: string[] }) => req<Plan>("/api/plan", json("POST", { request, previous })),
+  plans: () => req<SavedPlan[]>("/api/plans"),
+  savePlan: (p: Record<string, unknown>) => req<SavedPlan>("/api/plans", json("POST", p)),
+  deletePlan: (id: string) => req<{ ok: true }>(`/api/plans/${id}`, { method: "DELETE" }),
   route: (mode: "foot" | "bike", points: [number, number][]) => req<RouteResult>("/api/route", json("POST", { mode, points })),
   usage: (days = 30) => req<UsageSummary>(`/api/usage?days=${days}`),
   mobile: () => req<MobileInfo>("/api/mobile"),

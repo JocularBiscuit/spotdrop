@@ -2,6 +2,9 @@
 
 Drag screenshots straight out of **Apple Photos** (from Instagram, TikTok, reels, X, Reddit, websites) and get an organized, searchable library instead of a camera roll where they rot. Food spots, bars, places, events, recipes, accounts to follow, tech concepts, products, ideas: each screenshot is read, sorted into a category, summarized and tagged. Everything is stored locally.
 
+
+**Diagrams:** [docs/diagrams.html](docs/diagrams.html) shows how it works in five hand-drawn views: the screenshot pipeline, what leaves the Mac, phone sync, Discover, and the Plan loop. Open the file in a browser.
+
 ## What it does
 
 - 📸 **Turns screenshots into a library.** Drop them in, get title, summary, tags, category and (for places) address, opening hours and a map pin.
@@ -34,60 +37,8 @@ Drag screenshots straight out of **Apple Photos** (from Instagram, TikTok, reels
 └───────────────┴────────────────────────────────────────────────────────┘
 ```
 
-### Feature map
-
-```mermaid
-mindmap
-  root((Spotdrop))
-    Home
-      Ask your library
-      Recommendations for right now
-      This week's events
-      Rediscover old saves
-    Munich
-      Best of by neighborhood
-    Map
-      Vector map with clusters
-      Category icons
-    Plan
-      Natural-language outings
-      Walking and bike routes
-      Nearby ideas in a radius
-      Open in Google Maps
-    Calendar
-      Dated items
-      ICS feed for Apple Calendar
-    Discover
-      AI scouts
-      Techno section
-      Find new places
-    Library
-      Categories and collections
-      Filters and bulk actions
-      List, tiles, screenshots, map
-    Phone
-      iCloud inbox
-      Encrypted read-only view
-```
-
 ## How it works
 
-```mermaid
-flowchart LR
-    A["Screenshot"] --> B{"Import"}
-    B -->|"drag and drop, paste"| C["Queue"]
-    B -->|"iCloud inbox folder"| C
-    C --> D["OCR<br/>Apple Vision or Tesseract"]
-    D --> E["Local classifier<br/>works offline"]
-    E --> F{"API key set?"}
-    F -->|"yes"| G["AI sort with Claude<br/>text, plus corrections you made"]
-    F -->|"no"| H["Keep local result"]
-    G --> I["Dedupe<br/>merge same place"]
-    H --> I
-    I --> J["Geocode<br/>OpenStreetMap"]
-    J --> K["Official description<br/>and opening hours"]
-    K --> L[("Library<br/>SQLite")]
-```
 
 ```
 screenshot ──► local OCR (Apple Vision on macOS · Tesseract in Docker)
@@ -101,90 +52,17 @@ screenshot ──► local OCR (Apple Vision on macOS · Tesseract in Docker)
 
 ### Architecture
 
-```mermaid
-flowchart TB
-    subgraph iPhone
-      P1["Share to iCloud Drive<br/>Spotdrop Inbox"]
-      P2["Phone page in Safari<br/>decrypts locally"]
-    end
-    subgraph Mac["Your Mac"]
-      UI["Browser UI<br/>React, Vite, Tailwind"]
-      API["Express API<br/>Node"]
-      DB[("SQLite<br/>data/spotdrop.db")]
-      FS[("Images and thumbs<br/>data/images")]
-      OCR["OCR helper<br/>Apple Vision"]
-      INBOX["Inbox watcher"]
-      SNAP["Snapshot encrypter"]
-    end
-    subgraph Cloud["External services"]
-      ANT["Anthropic API<br/>Claude"]
-      OSM["OpenStreetMap geocoding<br/>OpenFreeMap tiles"]
-      ROUTE["routing.openstreetmap.de"]
-      CF["Cloudflare Pages<br/>static ciphertext"]
-    end
-    UI <-->|"HTTP /api"| API
-    API <--> DB
-    API <--> FS
-    API --> OCR
-    API <-->|"text, web search"| ANT
-    API --> OSM
-    API --> ROUTE
-    UI -->|"map tiles"| OSM
-    P1 -->|"iCloud sync"| INBOX
-    INBOX --> API
-    API --> SNAP
-    SNAP -->|"wrangler upload"| CF
-    CF -->|"download"| P2
-```
+See [What leaves the Mac](docs/diagrams.html#boundaries): one Node process owns the data; Anthropic gets screenshots and text, OpenStreetMap gets addresses, Cloudflare gets ciphertext only.
 
 ### Phone sync
 
-The phone view is read-only. Your data is encrypted on the Mac with AES-256-GCM (key derived from your passphrase with PBKDF2); Cloudflare only ever stores ciphertext. Sync is manual: press **📱** in the web app header.
+The phone view is read-only. Your data is encrypted on the Mac with AES-256-GCM (key derived from your passphrase with PBKDF2); Cloudflare only ever stores ciphertext. Sync is manual: press **📱** in the web app header. [Sequence diagram](docs/diagrams.html#phone).
 
-```mermaid
-sequenceDiagram
-    participant U as You
-    participant M as Mac (Spotdrop)
-    participant C as Cloudflare Pages
-    participant P as iPhone browser
-    U->>M: Press the phone button in the header
-    M->>M: Build snapshot of the library
-    M->>M: Encrypt with AES-256-GCM, key from passphrase via PBKDF2
-    M->>C: Upload static files with wrangler
-    C-->>M: Deployed
-    U->>P: Open the phone page
-    P->>C: Download ciphertext
-    C-->>P: Encrypted files
-    U->>P: Enter passphrase
-    P->>P: Derive key and decrypt in the browser
-    P-->>U: Browse, search, map
-```
 
 ### Discover
 
-Click **Refresh** and AI scouts run in parallel, each with web search and page fetching. Finds are de-duplicated, geocoded and shown as a feed; the three techno scouts also fill their own section.
+Click **Refresh** and AI scouts run in parallel, each with web search and page fetching. Finds are de-duplicated, geocoded and shown as a feed; the three techno scouts also fill their own section. [Diagram](docs/diagrams.html#discover).
 
-```mermaid
-flowchart LR
-    T["Your taste<br/>saves, ratings, 👍 and 👎"] --> S
-    subgraph S["Scouts, run in parallel"]
-      direction TB
-      S1["Techno: club nights"]
-      S2["Trance, bounce, hard techno, schranz"]
-      S3["Collectives and underground raves"]
-      S4["Festivals and events"]
-      S5["Flohmarkt and car meets"]
-      S6["Food pop-ups and openings"]
-      S7["Thrift, vintage, jewellery"]
-      S8["Instagram and unique"]
-    end
-    S --> F["Findings<br/>dedupe, geocode, preview image"]
-    F --> FEED["Discover feed"]
-    F --> TECH["Techno section<br/>by genre"]
-    Q["Find new places<br/>search with filters"] --> F
-    FEED -->|"Save"| LIB[("Library")]
-    TECH -->|"Save"| LIB
-```
 
 **Privacy**
 - Images, database and API key stay in `./data` on your machine.
@@ -195,11 +73,11 @@ flowchart LR
 - **Home:** an "Ask your library" box ("date night in Glockenbach"), plus recommendations for right now (brunch on Sunday morning, bars at night), this week's events, must-gos you haven't tried, a "rediscover" shelf of forgotten saves, and recently added.
 - **Munich** (your home city, set in Settings): best restaurants, cafés, bars, things to do and shops, grouped and ranked, by neighborhood.
 - **Map:** smooth vector map (OpenStreetMap via OpenFreeMap, no API key), category icons with names, clusters.
-- **Plan:** describe an outing in plain words; get stops with walking or bike routes, reorder or remove stops, add nearby ideas in a radius, hand off to Google Maps.
+- **Plan:** describe an outing in plain words; get stops with walking or bike routes, reorder or remove stops, add nearby ideas in a radius, hand off to Google Maps. Refine it in conversation ("shorter", "vegan dinner instead", "add a park walk"): Claude keeps what you didn't ask to change. **Save** a plan to reopen it later; saved plans sync to the phone (🗺️ Plans tab with the route on the map and a Google Maps link).
 - **Calendar:** everything with a date (pop-ups, markets, concerts…). Subscribe in Apple Calendar.
 - **Library:** all items or the original screenshots, with categories, collections and filters.
 
-**Discover** (sidebar → 🔭 Discover): a separate feed of new things in Munich picked for your taste. Click **Refresh** and eight AI scouts search the web in parallel: three techno scouts (club nights; trance/bounce/hard techno/schranz; collectives and underground raves, using Resident Advisor, rausgegangen.de, the clubs), festivals and events, Flohmarkt and car meets, food pop-ups and hyped openings, thrift/vintage/jewellery, and Instagram "happening" accounts plus quirky finds. Instagram is only read via web search, never scraped directly. The techno section can be refreshed on its own and filtered by genre. **Find new places** searches for venues by category with filters. Your taste comes from your library (what you save, rate, bookmark and visit), your own words, and 👍/👎 on cards. **Save** puts a find into your library. A full refresh costs about $0.80 on Haiku and up to ~$6 on Opus (see [Costs](#costs)).
+**Discover** (sidebar → 🔭 Discover): a separate feed of new things in Munich picked for your taste. Click **Refresh** and ten AI scouts search the web in parallel: three techno scouts (club nights; trance/bounce/hard techno/schranz; collectives and underground raves, using Resident Advisor, rausgegangen.de, the clubs), festivals and events, Flohmarkt and car meets, food pop-ups and hyped openings, thrift/vintage/jewellery, Instagram "happening" accounts plus quirky finds, 🌳 parks, gardens, lakes and walking routes (with length and walking time), and 🧗 activities (bouldering, saunas, SUP, workshops, exhibitions). Plan uses parks and walks as connectors between stops. Instagram is only read via web search, never scraped directly. The techno section can be refreshed on its own and filtered by genre. **Find new places** searches for venues by category with filters. Your taste comes from your library (what you save, rate, bookmark and visit), your own words, and 👍/👎 on cards. **Save** puts a find into your library. A full refresh costs about $0.80 on Haiku and up to ~$6 on Opus (see [Costs](#costs)).
 
 **Library**
 - **Categories** (one per screenshot, assigned automatically): 🍽️ Food · ☕ Cafés & Bakeries · 🍸 Bars & Drinks · 🗺️ Places & Activities · 🧑‍🍳 Recipes · 👤 Accounts & People · 💻 Tech & Learning · 🛍️ Shopping · 💡 Ideas & Quotes · 📦 Misc
@@ -259,6 +137,21 @@ docker compose up -d --build     # http://localhost:5280, data in ./data-docker
 
 To back up, copy the `data` folder.
 
+Spotdrop also keeps its own safety copies of the database in `data/backups/` (newest 10): at startup before one-time repairs, at most every 6 hours, and before the AI organizer moves items. Screenshots are not part of these copies.
+
+## Tests
+
+```bash
+npm test
+```
+
+Runs the unit tests with Node's built-in runner (opening hours, date filters, date parsing, merging, input validation, the calendar feed and the request guard). They use a temporary data folder and never touch `data/`.
+
+## Security notes
+
+- The server only answers requests addressed to localhost and rejects writes coming from other websites, so a page you visit cannot trigger actions in Spotdrop.
+- The phone page treats everything in the snapshot as untrusted text: it is escaped, and only http(s) links are rendered.
+
 ## Costs
 
 Everything that is not AI is free: OCR (Apple Vision / Tesseract), the local classifier, maps (OpenFreeMap), routes (OpenStreetMap routing), geocoding, the iCloud inbox, and the phone version on Cloudflare Pages (free plan). **You only pay Anthropic for Claude calls**, and the app runs fine without an API key (local sorting only).
@@ -284,8 +177,8 @@ You pick the model in Settings. It's used for everything below, so Haiku is roug
 | **Sorting a screenshot** | Automatically, once per new screenshot (and when you press *Analyze again*) | ~6,600 input tokens (system prompt and categories ~5,600, screenshot ~1,000) + ~1–2k output | ~$0.002 | ~$0.03 | ~$0.06 |
 | ↳ with research | Only if *research* is on: up to 5 web searches to fill in address, website etc. | + search results as input tokens | + ~$0.02–0.06 | + ~$0.05–0.15 | + ~$0.1–0.3 |
 | **Official description & opening hours** | Automatically once per new place; for older places only when you press *Fetch* in Settings | up to 3 searches + 2 page reads. **Measured:** 29,600 input, 730 output, 2 searches | **$0.023** | ~$0.09 | ~$0.15 |
-| **Discover: one scout** | Only when you press *Refresh* | up to 8 searches + 5 page reads, a few turns; the page text is sent again each turn | ~$0.10 | ~$0.40 | ~$0.80 |
-| Discover *Refresh all* | button | 8 scouts | ~$0.80 | ~$3 | ~$6 |
+| **Discover: one scout** | Only when you press *Refresh* | up to 8 searches + 5 page reads, a few turns; the page text is sent again each turn. **Measured:** 2 scouts (parks & walks, activities) = $0.15 on Haiku | ~$0.075–0.10 | ~$0.40 | ~$0.80 |
+| Discover *Refresh all* | button | 10 scouts | ~$0.75–1.00 | ~$4 | ~$8 |
 | Discover *Refresh techno* | button | 3 scouts | ~$0.30 | ~$1.20 | ~$2.40 |
 | **Find new places** | button | 1 scout | ~$0.10 | ~$0.40 | ~$0.80 |
 | **Plan an outing** | button | your request + up to a few hundred candidate places as text, no web | ~$0.002–0.005 | ~$0.05–0.10 | ~$0.10–0.20 |

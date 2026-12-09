@@ -311,6 +311,22 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [visible, openId, showManage, showSettings, section, libView]);
 
+  // With the details panel open, ← / → step through the list behind it (review mode has its own arrows).
+  useEffect(() => {
+    if (!openId || reviewQueue) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (isTyping(e.target) || e.metaKey || e.ctrlKey || e.altKey || showManage || showSettings) return;
+      if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+      const i = visible.findIndex((s) => s.id === openId);
+      const next = visible[i + (e.key === "ArrowRight" ? 1 : -1)];
+      if (i < 0 || !next) return;
+      e.preventDefault();
+      setOpenId(next.id);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [openId, reviewQueue, visible, showManage, showSettings]);
+
   // Opening an item counts as "seen" for the Rediscover shelf.
   useEffect(() => {
     if (openId) api.viewed(openId).catch(() => {});
@@ -430,7 +446,8 @@ export default function App() {
   };
 
   return (
-    <div className="flex h-full flex-col">
+    // On large screens the details panel takes its own space on the right, so the whole grid stays visible beside it.
+    <div className={cx("flex h-full flex-col transition-[padding] duration-200", open && "lg:pr-[560px]")}>
       {/* Header */}
       <header className="sticky top-0 z-[1000] border-b border-line bg-paper/85 backdrop-blur-xl">
         <div className="flex items-center gap-3 px-4 py-2 md:px-5">
@@ -547,7 +564,7 @@ export default function App() {
           {/* Section header */}
           {(section === "munich" || section === "library" || section === "calendar") && loaded && spots.length > 0 && (
             <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2">
-              <div className="min-w-0 flex-1" title={title.desc || undefined}>
+              <div className="min-w-[14rem] flex-1" title={title.desc || undefined}>
                 <h1 className="flex min-w-0 items-baseline gap-x-2 truncate font-display text-xl font-semibold tracking-tight md:text-2xl">
                   {title.emoji && <span>{title.emoji}</span>} {title.name}
                   {section !== "calendar" && (
@@ -577,7 +594,7 @@ export default function App() {
                     <div className="flex rounded-xl border border-line bg-card p-0.5 text-sm">
                       {([["items", Grid3x3, "Items"], ["shots", Images, "Screenshots"], ["map", MapIcon, "Map"]] as const).map(([v, Icon, label]) => (
                         <button key={v} onClick={() => setLibView(v)} title={label} aria-label={label} className={cx("flex items-center gap-1.5 rounded-lg px-2 py-1 font-medium transition", libView === v ? "bg-ink text-paper" : "text-muted hover:text-ink")}>
-                          <Icon size={15} /> <span className="hidden 2xl:inline">{label}</span>
+                          <Icon size={15} /> <span className="hidden md:inline">{label}</span>
                         </button>
                       ))}
                     </div>
@@ -585,17 +602,17 @@ export default function App() {
                   {libView === "items" && (
                     <div className="flex rounded-xl border border-line bg-card p-0.5 text-sm">
                       {([["tiles", LayoutGrid, "Tiles"], ["list", List, "List"]] as const).map(([v, Icon, label]) => (
-                        <button key={v} onClick={() => setLayout(v)} title={`${label} view`} aria-label={`${label} view`} className={cx("flex items-center rounded-lg px-2 py-1 transition", layout === v ? "bg-ink text-paper" : "text-muted hover:text-ink")}>
-                          <Icon size={15} />
+                        <button key={v} onClick={() => setLayout(v)} title={`${label} view`} aria-label={`${label} view`} className={cx("flex items-center gap-1.5 rounded-lg px-2 py-1 font-medium transition", layout === v ? "bg-ink text-paper" : "text-muted hover:text-ink")}>
+                          <Icon size={15} /> <span className="hidden xl:inline">{label}</span>
                         </button>
                       ))}
                       <button
                         onClick={() => setShowImages(!showImages)}
-                        className={cx("flex items-center rounded-lg px-2 py-1 transition", showImages ? "bg-ink text-paper" : "text-muted hover:text-ink")}
+                        className={cx("flex items-center gap-1.5 rounded-lg px-2 py-1 font-medium transition", showImages ? "bg-ink text-paper" : "text-muted hover:text-ink")}
                         title={showImages ? "Hide pictures" : "Show pictures"}
                         aria-label={showImages ? "Hide pictures" : "Show pictures"}
                       >
-                        <ImageIcon size={15} />
+                        <ImageIcon size={15} /> <span className="hidden xl:inline">Pictures</span>
                       </button>
                     </div>
                   )}

@@ -4,6 +4,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { recordUsage } from "./usage.ts";
 import { apiKey, getSettings } from "./config.ts";
 import { listCategories, listSpots } from "./db.ts";
+import { priceLabel } from "./validate.ts";
 
 const TOOL: Anthropic.Beta.BetaTool = {
   name: "recommend",
@@ -45,7 +46,7 @@ export async function askLibrary(question: string): Promise<{ answer: string; pi
       (s.meals as string[]).join("/"),
       (s.drinks as string[]).slice(0, 3).join("/"),
       (s.service as string[]).join("/"),
-      s.price != null ? "$".repeat(Number(s.price)) || "free" : "",
+      priceLabel(s.price),
       s.specialness ? `${s.specialness}/5` : "",
       s.date_start ? `on ${s.date_start}${s.date_end ? `–${s.date_end}` : ""}` : "",
       s.visited ? "been there" : "",

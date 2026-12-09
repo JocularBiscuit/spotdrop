@@ -5,7 +5,7 @@ import { PlaceFinder } from "./PlaceFinder.tsx";
 import { formatDateRange } from "./CalendarView.tsx";
 import { Button, cx, inputCls, Select, TagInput } from "./ui.tsx";
 import { DateSelect } from "./DateFilterBar.tsx";
-import { ANY_DATE, inDateFilter, type DateFilter } from "../../../shared/dates.ts";
+import { ANY_DATE, inDateFilter, localDay, type DateFilter } from "../../../shared/dates.ts";
 
 
 type Tab = "feed" | "techno" | "find";
@@ -121,7 +121,13 @@ export function DiscoverView({ toast, onSaved, onOpenSettings, aiOn, categories,
 
   if (!data) return <div className="flex flex-1 items-center justify-center"><Loader2 className="animate-spin text-muted" /></div>;
   const { state, topics, taste } = data;
-  const dated = items.filter((i) => i.date_start);
+  const todayIso = localDay(new Date());
+  // Long-running things (exhibitions…) started in the past: they'd bury this week's dates, so they get their own shelf.
+  const upcoming = items.filter((i) => i.date_start && i.date_start >= todayIso);
+  const running = items.filter((i) => i.date_start && i.date_start < todayIso).sort((a, b) => (a.date_end ?? a.date_start!).localeCompare(b.date_end ?? b.date_start!));
+  // When the feed was last filled (newest find), since nothing refreshes on its own.
+  const newest = data.items.reduce((m, i) => (i.created_at > m ? i.created_at : m), "");
+  const ageDays = newest ? Math.floor((Date.now() - new Date(newest).getTime()) / 86400000) : null;
   const places = items.filter((i) => !i.date_start);
   const tasteChips = [...(taste.categories ?? []), ...(taste.cuisines ?? []).slice(0, 6), ...(taste.areas ?? []).slice(0, 4), ...(taste.types ?? []).slice(0, 6)];
 
@@ -192,7 +198,7 @@ export function DiscoverView({ toast, onSaved, onOpenSettings, aiOn, categories,
             <TagInput value={data.accounts} onChange={(accounts) => api.discoverSettings({ accounts }).then(load)} placeholder="e.g. mitvergnuegen_muenchen, munich.food… (Enter to add)" lowercase />
             <p className="text-[11px] text-muted">Instagram can't be read directly; the scouts look for what these accounts announce via web search and linked event pages.</p>
           </div>
-          <p className="text-[11px] text-muted">👍 / 👎 on cards also teach the scouts. "Refresh all" (8 scouts) costs about $0.80 with Haiku or ~$6 with Opus; "Refresh techno" (3 scouts) about $0.30 / $2.40. Nothing runs automatically. Real costs: Settings → AI cost.</p>
+          <p className="text-[11px] text-muted">👍 / 👎 on cards also teach the scouts. "Refresh all" (10 scouts) costs about $0.75–1.00 with Haiku or ~$8 with Opus; "Refresh techno" (3 scouts) about $0.30 / $2.40. Nothing runs automatically. Real costs: Settings → AI cost.</p>
         </div>
       )}
 
@@ -242,6 +248,11 @@ export function DiscoverView({ toast, onSaved, onOpenSettings, aiOn, categories,
         />
         <ShowSelect value={show} onChange={setShow} />
         <span className="ml-1 text-xs text-muted">{items.length} finds</span>
+        {ageDays != null && (
+          <span className={cx("ml-auto text-xs", ageDays > 14 ? "font-medium text-accent" : "text-muted")}>
+            Last refreshed {ageDays === 0 ? "today" : ageDays === 1 ? "yesterday" : `${ageDays} days ago`}{ageDays > 14 ? " · press Refresh for new finds" : ""}
+          </span>
+        )}
       </div>
 
       {!data.items.length && !state.running && (
@@ -251,11 +262,19 @@ export function DiscoverView({ toast, onSaved, onOpenSettings, aiOn, categories,
         </div>
       )}
 
-      {dated.length > 0 && (
+      {upcoming.length > 0 && (
         <section>
-          <h2 className="mb-3 font-display text-xl font-semibold">📅 Coming up</h2>
+          <h2 className="mb-3 font-display text-xl font-semibold">📅 Coming up <span className="font-sans text-sm font-normal text-muted">{upcoming.length} · soonest first</span></h2>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
-            {dated.map((i) => <Card key={i.id} item={i} topics={topics} genreNames={data.genres} onStatus={setStatus} onSave={save} />)}
+            {upcoming.map((i) => <Card key={i.id} item={i} topics={topics} genreNames={data.genres} onStatus={setStatus} onSave={save} />)}
+          </div>
+        </section>
+      )}
+      {running.length > 0 && (
+        <section>
+          <h2 className="mb-3 font-display text-xl font-semibold">⏳ Running now <span className="font-sans text-sm font-normal text-muted">{running.length} · ending soonest first</span></h2>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
+            {running.map((i) => <Card key={i.id} item={i} topics={topics} genreNames={data.genres} onStatus={setStatus} onSave={save} />)}
           </div>
         </section>
       )}

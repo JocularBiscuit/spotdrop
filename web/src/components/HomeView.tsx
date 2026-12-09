@@ -1,7 +1,7 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { ArrowRight } from "lucide-react";
 import { isProcessing, type Category, type Spot } from "../api.ts";
-import { countBy, type Filters } from "../filters.ts";
+import type { Filters } from "../filters.ts";
 import { formatDateRange } from "./CalendarView.tsx";
 import { SpotCard } from "./SpotCard.tsx";
 import { DateSelect } from "./DateFilterBar.tsx";
@@ -43,7 +43,6 @@ export function HomeView({ homeCity, spots, categories, selected, onOpen, onTogg
     { title: "Things to do", emoji: "🗺️", items: ready.filter((s) => tpl(s) === "place" && s.category !== "events").sort(bySpecial), drill: { category: "places" } },
     { title: "Shops", emoji: "🛍️", items: ready.filter((s) => s.category === "shopping").sort(bySpecial), drill: { category: "shopping" } },
   ];
-  const hoods = countBy(ready, (s) => s.neighborhood).slice(0, 16);
 
   const Row = ({ items }: { items: Spot[] }) => (
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-[repeat(auto-fill,minmax(240px,1fr))]">
@@ -87,15 +86,6 @@ export function HomeView({ homeCity, spots, categories, selected, onOpen, onTogg
 
   return (
     <div className="space-y-9 pb-24">
-      {hoods.length > 1 && (
-        <div className="flex flex-wrap gap-1.5">
-          {hoods.map(([h, n]) => (
-            <button key={h} onClick={() => onDrill({ neighborhood: h })} className="rounded-full border border-line bg-card px-3 py-1 text-xs font-medium hover:border-accent hover:text-accent">
-              {h} <span className="text-muted">{n}</span>
-            </button>
-          ))}
-        </div>
-      )}
 
       {allUpcoming.length > 0 && (
         <section>

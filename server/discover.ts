@@ -10,6 +10,7 @@ import { DATA_DIR, apiKey, getSettings } from "./config.ts";
 import { db, listSpots, newId, now } from "./db.ts";
 import { normalizeName } from "./dedupe.ts";
 import { geocode } from "./geocode.ts";
+import { badRequest, cleanHttpUrl, cleanTime } from "./validate.ts";
 import { getAccounts, getPrefs, tasteText } from "./taste.ts";
 
 db.exec(`
@@ -106,6 +107,8 @@ export const TOPICS = {
   event: { label: "Events", emoji: "🎟️" },
   car_meet: { label: "Car meets", emoji: "🏎️" },
   unique: { label: "Unique", emoji: "✨" },
+  outdoors: { label: "Parks & walks", emoji: "🌳" },
+  activity: { label: "Activities", emoji: "🧗" },
 } as const;
 type Topic = keyof typeof TOPICS;
 
@@ -208,6 +211,16 @@ export function scouts(accounts: string[]): Scout[] {
       brief: `Small collectives, crews and DIY parties in and around Munich in the next 6 weeks (topic "music"): warehouse / secret-location raves, open airs, boat or bunker parties, label nights, queer & FLINTA* techno nights, Kollektiv/crew series, Free-Open-Airs (e.g. at Isar spots in summer). Find collectives via RA promoter pages, rausgegangen.de (search "rausgegangen München rave / techno"), Mit Vergnügen, Facebook/Instagram events as they appear in search results, local blogs and radio (egoFM, M94.5). Prefer tiny, niche and community-run over big commercial events; always fill in the collective. If dates are only announced as "secret location", still include them with the date. ${ravePlatforms}`,
     },
     {
+      key: "outdoors",
+      label: "Parks & walks",
+      brief: `Beautiful parks, gardens, riverside and lake spots and walking routes in and around Munich (topic "outdoors"), reachable within ~1 h by U/S-Bahn or bike. Mix big classics the person may not know well (hidden corners of Englischer Garten, Nymphenburg palace park, Hirschgarten, Westpark, Olympiapark, Luitpoldpark, Maximiliansanlagen, Flaucher/Isar banks, Botanischer Garten) with lesser-known gems and named walks: e.g. an Isar walk from A to B, a loop around a lake (Feringasee, Fasaneriesee, Starnberger See section), Isartal or Würmtal walks. Each find is kind "place" with the park or the route's START as venue/address; the description says length (km), walking time, highlights and the best season/time of day — consider the current season. Sources: muenchen.de, komoot, outdooractive, Mit Vergnügen, Mucbook and walking blogs. No dates unless it's a guided walk or seasonal event.`,
+    },
+    {
+      key: "activities",
+      label: "Activities",
+      brief: `Fun things to DO in and around Munich that are not food, drinks or parties (topic "activity"): bouldering/climbing gyms, saunas and spas, SUP/kayak/boat rental, bike tours, surfing at the Eisbach or indoor waves, ice skating, pottery/cooking/craft workshops, escape rooms, special cinema nights, mini golf, unusual museums and current special exhibitions, day trips. Permanent activities are kind "place" with an address; one-off or seasonal ones get their dates. Prefer things that fit the person's taste and the current season.`,
+    },
+    {
       key: "events",
       label: "Festivals & events",
       brief: "Festivals, open-airs, concerts, art/culture nights and genuinely special one-off events in Munich in the next 6 weeks. Sources: rausgegangen.de (fetch https://rausgegangen.de/muenchen/ or search 'rausgegangen München'), muenchen.de/veranstaltungen, in-muenchen.de, Mit Vergnügen München, Mucbook. Skip generic tourist events.",
@@ -248,7 +261,8 @@ export const discoverState = () => state;
 
 const iso = (v: unknown) => (typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null);
 const today = () => new Date().toISOString().slice(0, 10);
-const fingerprint = (f: { title: string; date_start: string | null }) => `${normalizeName(f.title)}|${f.date_start ?? ""}`;
+// A title that normalizes to nothing (only stopwords like "Bar") falls back to the raw title, so such finds do not all collide.
+const fingerprint = (f: { title: string; date_start: string | null }) => `${normalizeName(f.title) || f.title.trim().toLowerCase()}|${f.date_start ?? ""}`;
 
 export async function runScout(scout: Scout, context: string): Promise<Find[]> {
   let best: Find[] = [];
@@ -340,18 +354,20 @@ function store(f: Find, lane: string, techno = false, search?: { id: string; cat
   db.prepare(`INSERT INTO discover (id, fingerprint, created_at, updated_at, title, topic, kind, description, why, date_start, date_end, event_time, venue, address, neighborhood, url, source, price, score, genres, collective)
               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
     newId(), fp, ts, ts, f.title.trim().slice(0, 160), topic, ["event", "place", "popup"].includes(f.kind) ? f.kind : date_start ? "event" : "place",
-    f.description?.trim() || null, f.why?.trim() || null, date_start, date_end, f.time?.trim() || null, f.venue?.trim() || null,
-    f.address?.trim() || null, f.neighborhood?.trim() || null, f.url?.trim() || null, f.source?.trim() || lane, f.price?.trim() || null,
+    f.description?.trim() || null, f.why?.trim() || null, date_start, date_end, cleanTime(f.time), f.venue?.trim() || null,
+    f.address?.trim() || null, f.neighborhood?.trim() || null, cleanHttpUrl(f.url), f.source?.trim() || lane, f.price?.trim() || null,
     Math.max(0, Math.min(1, Number(f.score) || 0.5)), JSON.stringify(genres), f.collective?.trim() || null,
   );
   if (search) db.prepare("UPDATE discover SET search_id = ?, search_category = ? WHERE fingerprint = ?").run(search.id, search.category, fp);
   return true;
 }
 
-export function refreshDiscover(only?: "techno"): RunState {
+/** only: "techno" = the techno scouts, or a comma-separated list of scout keys (e.g. "outdoors,activities"). */
+export function refreshDiscover(only?: string): RunState {
   if (state.running) return state;
-  if (!apiKey()) throw new Error("Add an Anthropic API key in Settings first.");
-  const list = scouts(getAccounts()).filter((s) => only !== "techno" || s.techno);
+  if (!apiKey()) throw badRequest("Add an Anthropic API key in Settings first.");
+  const keys = only && only !== "techno" ? only.split(",") : null;
+  const list = scouts(getAccounts()).filter((s) => (only === "techno" ? s.techno : keys ? keys.includes(s.key) : true));
   state = { running: true, started_at: now(), finished_at: null, added: 0, lanes: list.map((s) => ({ key: s.key, label: s.label, state: "waiting", found: 0 })) };
   const context = contextText();
   (async () => {
@@ -379,7 +395,11 @@ export function refreshDiscover(only?: "techno"): RunState {
       const g = await geocode({ name: r.venue ?? r.title, address: r.address, city: "München", country: "Germany" });
       if (g?.precise) db.prepare("UPDATE discover SET lat = ?, lng = ?, neighborhood = COALESCE(neighborhood, ?) WHERE id = ?").run(g.lat, g.lng, g.neighborhood, r.id);
     }
-  })();
+  })().catch((e: Error) => {
+    state.running = false;
+    state.finished_at = now();
+    console.warn("[discover] refresh failed:", e.message.slice(0, 200));
+  });
   return state;
 }
 
@@ -394,8 +414,21 @@ export function listDiscover() {
   });
 }
 
+/** Startup housekeeping: finds whose event ended over 30 days ago and that were neither liked nor saved go, pictures included. */
+export function pruneDiscover(): number {
+  const cutoff = new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10);
+  const rows = db.prepare("SELECT id, image FROM discover WHERE COALESCE(date_end, date_start) IS NOT NULL AND COALESCE(date_end, date_start) < ? AND status NOT IN ('saved', 'liked')")
+    .all(cutoff) as { id: string; image: string | null }[];
+  for (const r of rows) {
+    db.prepare("DELETE FROM discover WHERE id = ?").run(r.id);
+    if (r.image && r.image !== "none") fs.rmSync(path.join(DISCOVER_IMAGES, path.basename(r.image)), { force: true });
+  }
+  if (rows.length) console.log(`[discover] removed ${rows.length} old find(s)`);
+  return rows.length;
+}
+
 export function setDiscoverStatus(id: string, status: string) {
-  if (!["new", "liked", "disliked", "hidden", "saved"].includes(status)) throw new Error("bad status");
+  if (!["new", "liked", "disliked", "hidden", "saved"].includes(status)) throw badRequest("bad status");
   db.prepare("UPDATE discover SET status = ?, updated_at = ? WHERE id = ?").run(status, now(), id);
 }
 
@@ -431,7 +464,10 @@ export function libraryFieldsFor(d: Record<string, unknown>) {
     date_start: d.date_start,
     date_end: d.date_end,
     event_time: d.event_time,
-    activity_type: category === "food" ? null : (TOPICS[topic as Topic]?.label ?? topic).toLowerCase(),
+    activity_type: category === "food" ? null
+      : topic === "outdoors" ? (/walk|route|spaziergang|wanderung|weg\b|runde|loop|trail|tour/i.test(String(d.title)) ? "walk" : "park")
+      : topic === "activity" ? "activity"
+      : (TOPICS[topic as Topic]?.label ?? topic).toLowerCase(),
     tags: [topic === "music" ? "techno" : topic.replace("_", " "), ...(Array.isArray(d.genres) ? (d.genres as string[]).map((g) => g.replace("_", " ")) : []), "discover"],
     source_platform: "discover",
     specialness: Math.round(2 + Number(d.score ?? 0.5) * 2),
@@ -471,7 +507,7 @@ export function describeQuery(q: FindQuery, categoryName: string): string {
 
 export function findPlaces(q: FindQuery, categoryName: string, homeCity: string): FindState {
   if (findState.running) return findState;
-  if (!apiKey()) throw new Error("Add an Anthropic API key in Settings first.");
+  if (!apiKey()) throw badRequest("Add an Anthropic API key in Settings first.");
   const label = describeQuery(q, categoryName);
   const search = { id: newId(), category: q.category };
   findState = { running: true, search_id: search.id, label, error: null, added: 0 };
@@ -497,7 +533,9 @@ Return real, currently open places (kind "place", no dates) that are NOT in the 
     } finally {
       findState.running = false;
     }
-  })();
+  })().catch((e: Error) => {
+    findState = { ...findState, running: false, error: e.message.slice(0, 200) };
+  });
   return findState;
 }
 
